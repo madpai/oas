@@ -179,22 +179,41 @@ static void draw_textured_cube(Texture2D t, Vector3 center, float w, float h, fl
     rlSetTexture(0);
 }
 
+/* Draw a textured horizontal quad.  UVs are derived from world X/Z so tiles
+ * are seamless across cell boundaries.  tile_scale = world units per texture
+ * repeat (1.0 = one texture repeat per metre). */
+static void draw_floor_quad(Texture2D t, float x0, float x1, float y,
+                             float z0, float z1, float tile_scale, Color tint) {
+    float u0 = x0 / tile_scale, u1 = x1 / tile_scale;
+    float v0 = z0 / tile_scale, v1 = z1 / tile_scale;
+    rlSetTexture(t.id);
+    rlBegin(RL_QUADS);
+      rlColor4ub(tint.r, tint.g, tint.b, tint.a);
+      rlNormal3f(0, 1, 0);
+      rlTexCoord2f(u0, v0); rlVertex3f(x0, y, z0);
+      rlTexCoord2f(u0, v1); rlVertex3f(x0, y, z1);
+      rlTexCoord2f(u1, v1); rlVertex3f(x1, y, z1);
+      rlTexCoord2f(u1, v0); rlVertex3f(x1, y, z0);
+    rlEnd();
+    rlSetTexture(0);
+}
+
 static void draw_map(const Map* m) {
     if (!m) return;
     float cs = m->cell_size;
+    /* One texture repeat per cell (2 m) gives ~25 cm tiles at 8-per-texture. */
+    float tile_scale = cs;
     for (int z = 0; z < m->h; z++) {
         for (int x = 0; x < m->w; x++) {
             const Cell* c = &m->cells[z * m->w + x];
-            Vector3 mid = { x * cs + cs * 0.5f, 0, z * cs + cs * 0.5f };
+            float x0 = x * cs, x1 = x0 + cs;
+            float z0 = z * cs, z1 = z0 + cs;
+            Vector3 mid = { x0 + cs * 0.5f, 0, z0 + cs * 0.5f };
             if (c->flags & 0x1) {
                 draw_textured_cube(tex_wall, (Vector3){mid.x, 2.0f, mid.z}, cs, 4.0f, cs, WHITE);
             } else {
-                /* Floor */
-                DrawPlane((Vector3){mid.x, c->floor_h, mid.z},
-                          (Vector2){cs, cs}, (Color){90, 90, 110, 255});
-                /* Ceiling */
-                DrawPlane((Vector3){mid.x, c->ceil_h, mid.z},
-                          (Vector2){cs, cs}, (Color){45, 45, 55, 255});
+                draw_floor_quad(tex_floor, x0, x1, c->floor_h, z0, z1, tile_scale, WHITE);
+                draw_floor_quad(tex_ceiling, x0, x1, c->ceil_h, z0, z1, tile_scale, WHITE);
             }
         }
     }
