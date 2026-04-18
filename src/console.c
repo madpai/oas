@@ -1,6 +1,7 @@
 #include "console.h"
 #include "log.h"
 #include "game.h"
+#include "replay.h"
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -75,6 +76,9 @@ static void cmd_help(Game* g, int argc, char** argv) {
     con_printf("  clear              — clear console history");
     con_printf("  loglevel <file|stderr> <debug|info|warn|error>");
     con_printf("  screenshot         — save framebuffer to PNG");
+    con_printf("  record <path>      — start recording to file");
+    con_printf("  stop_record        — stop recording");
+    con_printf("  play <path>        — play back a replay");
     con_printf("  quit");
 }
 
@@ -209,6 +213,35 @@ static void cmd_quit(Game* g, int argc, char** argv) {
     exit(0);
 }
 
+static void cmd_record(Game* g, int argc, char** argv) {
+    if (argc < 2) { con_printf("usage: record <path>"); return; }
+    if (replay_is_recording()) { con_printf("already recording"); return; }
+    uint32_t seed = (uint32_t)time(NULL) ^ g->tick;
+    if (replay_record_begin(argv[1], seed, (uint8_t)g->mode, g->map_name))
+        con_printf("recording: %s", argv[1]);
+    else
+        con_printf("record: failed to open %s", argv[1]);
+}
+
+static void cmd_stop_record(Game* g, int argc, char** argv) {
+    (void)g; (void)argc; (void)argv;
+    if (!replay_is_recording()) { con_printf("not recording"); return; }
+    replay_record_end();
+    con_printf("recording stopped");
+}
+
+static void cmd_play(Game* g, int argc, char** argv) {
+    if (argc < 2) { con_printf("usage: play <path>"); return; }
+    uint32_t seed; uint8_t mode; char mapname[64];
+    if (!replay_play_begin(argv[1], &seed, &mode, mapname, sizeof(mapname))) {
+        con_printf("play: failed to open %s", argv[1]);
+        return;
+    }
+    SetRandomSeed(seed);
+    game_load_map(g, mapname);
+    con_printf("playing: %s (map=%s)", argv[1], mapname);
+}
+
 /* Command table */
 typedef struct {
     const char* name;
@@ -228,8 +261,11 @@ static const ConCmd g_cmds[] = {
     { "dump",       cmd_dump,       "dump entity list to log" },
     { "clear",      cmd_clear,      "clear console history" },
     { "loglevel",   cmd_loglevel,   "change log verbosity" },
-    { "screenshot", cmd_screenshot, "save framebuffer to PNG" },
-    { "quit",       cmd_quit,       "exit game" },
+    { "screenshot",   cmd_screenshot,   "save framebuffer to PNG" },
+    { "record",       cmd_record,       "record <path>" },
+    { "stop_record",  cmd_stop_record,  "stop recording" },
+    { "play",         cmd_play,         "play <path>" },
+    { "quit",         cmd_quit,         "exit game" },
     { NULL, NULL, NULL }
 };
 

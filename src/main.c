@@ -9,6 +9,7 @@
 #include "sound.h"
 #include "log.h"
 #include "console.h"
+#include "replay.h"
 
 #include <time.h>
 
@@ -27,6 +28,8 @@ typedef struct {
     int  bots;
     OasGamemode mode;
     bool has_map;
+    char replay_path[256];
+    bool has_replay;
 } LaunchOpts;
 
 typedef enum {
@@ -62,6 +65,10 @@ static LaunchOpts parse_args(int argc, char** argv) {
             else if (strcmp(m, "tactical") == 0) o.mode = OAS_MODE_TACTICAL;
             else if (strcmp(m, "sandbox")  == 0) o.mode = OAS_MODE_SANDBOX;
         }
+        else if (strcmp(argv[i], "+replay") == 0 && i + 1 < argc) {
+            strncpy(o.replay_path, argv[++i], sizeof(o.replay_path) - 1);
+            o.has_replay = true;
+        }
         else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             printf("OpenArena Sandbox v%s\n", OAS_VERSION);
             printf("Usage: oas [options]\n");
@@ -71,6 +78,7 @@ static LaunchOpts parse_args(int argc, char** argv) {
             printf("  +bots <n>               Add N bots (local/host only)\n");
             printf("  +port <n>               Use port N (default %d)\n", OAS_DEFAULT_PORT);
             printf("  +mode <arena|tactical|sandbox>\n");
+            printf("  +replay <file>          Play back a .oasrep replay file\n");
             printf("\nExamples:\n");
             printf("  oas                                    # Launch menu\n");
             printf("  oas +map dm_tower +bots 3              # Jump straight into a match\n");
@@ -178,7 +186,21 @@ int main(int argc, char** argv) {
     AppState state = STATE_MENU;
 
     /* Handle direct-launch args: bypass the menu if user gave us +map or +connect */
-    if (opts.has_map) {
+    if (opts.has_replay) {
+        uint32_t rseed; uint8_t rmode; char rmap[64];
+        if (replay_play_begin(opts.replay_path, &rseed, &rmode, rmap, sizeof(rmap))) {
+            game_shutdown(&g);
+            game_init(&g, (OasGamemode)rmode);
+            game_load_map(&g, rmap);
+            if (!net_server_start(&g, (uint16_t)opts.port)) goto launch_menu;
+            if (!net_client_connect(&g, "127.0.0.1", (uint16_t)opts.port)) goto launch_menu;
+            SetRandomSeed(rseed);
+            set_cursor_mode(0);
+            state = STATE_INGAME;
+        } else {
+            LOG_E("+replay: failed to open %s", opts.replay_path);
+        }
+    } else if (opts.has_map) {
         game_load_map(&g, opts.start_map);
         for (int i = 0; i < opts.bots; i++) game_add_bot(&g);
         if (!net_server_start(&g, (uint16_t)opts.port)) goto launch_menu;
@@ -272,7 +294,7 @@ int main(int argc, char** argv) {
                     g.chat_open = true;
                     g.chat_team_only = true;
                 }
-                if (!g.chat_open) {
+                if (!g.chat_open && !replay_is_playing()) {
                     game_poll_input(&g);
                 }
             }
@@ -287,7 +309,17 @@ int main(int argc, char** argv) {
                     net_server_broadcast(&g);
                 }
                 net_client_poll(&g);
-                game_build_local_cmd(&g);
+                if (replay_is_playing()) {
+                    uint32_t rtick;
+                    if (!replay_play_next(&rtick, &g.local_cmd)) {
+                        replay_play_end();
+                        LOG_I("replay: playback complete at tick %u", g.tick);
+                    }
+                } else {
+                    game_build_local_cmd(&g);
+                    if (replay_is_recording())
+                        replay_record_cmd(g.tick, &g.local_cmd);
+                }
                 net_client_send_cmd(&g);
                 game_predict_local(&g);
             } else if (state == STATE_PAUSED) {

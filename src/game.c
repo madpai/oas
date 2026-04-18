@@ -833,10 +833,16 @@ void game_restart_match(Game* g) {
  * from main.c) and consumed in game_build_local_cmd (called once per tick).
  * This is necessary because IsKeyPressed / GetMouseWheelMove are frame-scoped:
  * if we only sampled them in the tick, keypresses happening on frames between
- * ticks (at 1000+ FPS vs 60Hz tick) would be silently lost. */
-static uint8_t g_pending_weapon_select = 0;
-static bool    g_pending_quick_switch  = false;
-static float   g_pending_wheel         = 0.0f;
+ * ticks (at 1000+ FPS vs 60Hz tick) would be silently lost.
+ *
+ * Mouse delta is also accumulated here. At uncapped FPS (2000+), raylib's
+ * PollInputEvents resets the delta accumulator every frame. game_build_local_cmd
+ * runs at 60Hz, so calling GetMouseDelta() there directly discards ~32/33 frames
+ * of movement. Accumulating here and consuming once per tick recovers all of it. */
+static uint8_t  g_pending_weapon_select = 0;
+static bool     g_pending_quick_switch  = false;
+static float    g_pending_wheel         = 0.0f;
+static Vector2  g_pending_mouse         = {0.0f, 0.0f};
 
 void game_poll_input(Game* g) {
     (void)g;
@@ -845,6 +851,9 @@ void game_poll_input(Game* g) {
     }
     if (IsKeyPressed(KEY_Q)) g_pending_quick_switch = true;
     g_pending_wheel += GetMouseWheelMove();
+    Vector2 md = GetMouseDelta();
+    g_pending_mouse.x += md.x;
+    g_pending_mouse.y += md.y;
 }
 
 void game_build_local_cmd(Game* g) {
@@ -859,7 +868,7 @@ void game_build_local_cmd(Game* g) {
     /* When chat/console is open, freeze movement/firing but keep facing
      * direction so we don't suddenly snap when closed. */
     if (g->chat_open || console_is_open()) {
-        (void)GetMouseDelta();
+        g_pending_mouse = (Vector2){0.0f, 0.0f};
         c.yaw = g->local_cmd.yaw;
         c.pitch = g->local_cmd.pitch;
         g->local_cmd = c;
@@ -875,12 +884,10 @@ void game_build_local_cmd(Game* g) {
     if (IsMouseButtonDown(MOUSE_BUTTON_LEFT))  c.buttons |= CMD_FIRE;
     if (IsMouseButtonDown(MOUSE_BUTTON_RIGHT)) c.buttons |= CMD_ALT_FIRE;
 
-    Vector2 md = GetMouseDelta();
-    /* Periodic mouse delta logging for Linux mouse-roughness diagnosis.
-     * Dumps once per second at LOG_D so oas.log can be inspected after
-     * a test run. Examine the distribution — chunky integer-only values
-     * indicate X11 polling quantization; large gaps indicate dropped
-     * frames. */
+    /* Consume accumulated mouse delta (summed across all frames since last tick). */
+    Vector2 md = g_pending_mouse;
+    g_pending_mouse = (Vector2){0.0f, 0.0f};
+    /* Periodic log: shows per-tick accumulated delta (should be non-zero when moving). */
     {
         static int md_log_counter = 0;
         if (++md_log_counter >= 60) {
