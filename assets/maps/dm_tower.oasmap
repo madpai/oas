@@ -1,0 +1,56 @@
+# OpenArena Sandbox — dm_tower
+# A central arena with four pillars and corner rooms. Good for rocket fights.
+# Grid legend: # = wall, . = floor, ^ = high ceiling, _ = pit
+size 22 22
+cellsize 2.0
+
+grid
+######################
+#....................#
+#....................#
+#..##............##..#
+#..##............##..#
+#....................#
+#....................#
+#.......######.......#
+#.......#....#.......#
+#.......#....#.......#
+#.......#....#.......#
+#.......#....#.......#
+#.......######.......#
+#....................#
+#....................#
+#..##............##..#
+#..##............##..#
+#....................#
+#....................#
+#....................#
+#....................#
+######################
+
+# Player spawns — four corners
+spawn player  6  6  0.0  0 0
+spawn player 36  6 -1.5 0 0
+spawn player  6 36  1.5 0 0
+spawn player 36 36  3.1 0 0
+
+# Armor pickup in the center room (inside the hollow tower)
+spawn pickup 22 22 0.0 0 1
+
+# Rocket ammo near the pillars
+spawn pickup  8  8 0.0 0 3
+spawn pickup 34  8 0.0 0 3
+spawn pickup  8 34 0.0 0 3
+spawn pickup 34 34 0.0 0 3
+
+# Rail ammo off to the sides
+spawn pickup  4 22 0.0 0 4
+spawn pickup 40 22 0.0 0 4
+
+# Health packs
+spawn pickup 22  4 0.0 0 2
+spawn pickup 22 40 0.0 0 2
+
+# Shells
+spawn pickup 14 22 0.0 0 5
+spawn pickup 30 22 0.0 0 5

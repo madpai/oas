@@ -1,0 +1,978 @@
+#include "game.h"
+#include "console.h"
+#include "log.h"
+#include "player.h"
+#include "weapons.h"
+#include "map.h"
+#include "bot.h"
+#include "settings.h"
+#include "sound.h"
+
+/* Tracked for Q quick-switch — updated whenever local player changes weapon */
+uint8_t g_last_weapon = 0;
+uint8_t g_curr_weapon = 2;    /* default: rocket launcher */
+
+static OasEntity* alloc_entity(Game* g, OasEntityType type) {
+    for (int i = 0; i < OAS_MAX_ENTITIES; i++) {
+        if (!g->ents[i].active) {
+            OasEntity* e = &g->ents[i];
+            uint16_t id = (uint16_t)i;
+            memset(e, 0, sizeof(*e));
+            e->id = id;
+            e->type = (uint8_t)type;
+            e->active = 1;
+            e->owner = 0xFF;
+            if (i >= g->ent_count) g->ent_count = i + 1;
+            return e;
+        }
+    }
+    return NULL;
+}
+
+OasEntity* game_player_entity(Game* g, int slot) {
+    if (slot < 0 || slot >= OAS_MAX_PLAYERS) return NULL;
+    for (int i = 0; i < g->ent_count; i++) {
+        if (g->ents[i].active && g->ents[i].type == ENT_PLAYER &&
+            g->ents[i].owner == (uint8_t)slot) {
+            return &g->ents[i];
+        }
+    }
+    return NULL;
+}
+
+void game_init(Game* g, OasGamemode mode) {
+    memset(g, 0, sizeof(*g));
+    g->mode = mode;
+    g->local_player_slot = -1;
+    g->last_killer_slot = -1;
+    g->frag_limit = (mode == OAS_MODE_CTF) ? 5 : 30;
+    /* Default time limits per mode. 0 = unlimited. */
+    switch (mode) {
+        case OAS_MODE_ARENA: g->time_limit = 10.0f * 60.0f; break;   /* 10 min */
+        case OAS_MODE_TDM:   g->time_limit = 10.0f * 60.0f; break;
+        case OAS_MODE_CTF:   g->time_limit = 15.0f * 60.0f; break;   /* 15 min */
+        default:             g->time_limit = 0.0f; break;
+    }
+    for (int i = 0; i < OAS_MAX_ENTITIES; i++) {
+        g->ents[i].id = (uint16_t)i;
+    }
+    /* CTF state: no flags placed yet (map load does it) */
+    for (int t = 0; t < 3; t++) {
+        g->flag_carrier[t]     = -1;
+        g->flag_return_timer[t] = 0;
+        g->flag_ent_slot[t]    = -1;
+        g->flag_home[t]        = (Vector3){0, 0, 0};
+    }
+    weapons_init(g);
+}
+
+void game_shutdown(Game* g) {
+    if (g->map) { map_free(g->map); g->map = NULL; }
+    weapons_shutdown(g);
+}
+
+void game_load_map(Game* g, const char* name) {
+    if (g->map) { map_free(g->map); g->map = NULL; }
+    strncpy(g->map_name, name, sizeof(g->map_name) - 1);
+    g->map = map_load(name);
+    if (!g->map) {
+        LOG_W("[game] failed to load map '%s'", name);
+        return;
+    }
+    /* Clear non-player entities and respawn map entities */
+    for (int i = 0; i < g->ent_count; i++) {
+        if (g->ents[i].active && g->ents[i].type != ENT_PLAYER) {
+            g->ents[i].active = 0;
+        }
+    }
+    map_spawn_entities(g->map, g);
+
+    /* Respawn all connected players at new map spawns */
+    for (int slot = 0; slot < OAS_MAX_PLAYERS; slot++) {
+        if (g->player_connected[slot]) game_respawn_player(g, slot);
+    }
+}
+
+int game_add_player(Game* g, const char* name) {
+    for (int slot = 0; slot < OAS_MAX_PLAYERS; slot++) {
+        if (!g->player_connected[slot]) {
+            g->player_connected[slot] = true;
+            g->player_is_bot[slot] = false;
+            strncpy(g->player_names[slot], name ? name : "Player",
+                    sizeof(g->player_names[slot]) - 1);
+            OasEntity* e = alloc_entity(g, ENT_PLAYER);
+            if (!e) { g->player_connected[slot] = false; return -1; }
+            e->owner = (uint8_t)slot;
+            e->health = 100;
+            e->armor = 0;
+
+            /* Team assignment: TDM and CTF balance red/blue by filling slots alternately */
+            if (g->mode == OAS_MODE_TDM || g->mode == OAS_MODE_CTF) {
+                int red_count = 0, blue_count = 0;
+                for (int s = 0; s < OAS_MAX_PLAYERS; s++) {
+                    if (!g->player_connected[s]) continue;
+                    if (s == slot) continue;  /* exclude self */
+                    if (g->player_teams[s] == 1) red_count++;
+                    else if (g->player_teams[s] == 2) blue_count++;
+                }
+                uint8_t team = (red_count <= blue_count) ? 1 : 2;
+                g->player_teams[slot] = team;
+                e->team = team;
+            } else {
+                g->player_teams[slot] = 0;
+                e->team = 0;
+            }
+
+            /* Starting loadout */
+            if (g->mode == OAS_MODE_ARENA || g->mode == OAS_MODE_TDM || g->mode == OAS_MODE_CTF) {
+                e->ammo[0] = 999;  /* pistol */
+                e->ammo[1] = 30;   /* shotgun */
+                e->ammo[2] = 8;    /* rockets */
+                e->ammo[3] = 5;    /* rails */
+                e->weapon = 2;     /* start with rockets */
+            } else if (g->mode == OAS_MODE_TACTICAL) {
+                e->ammo[0] = 60;
+                e->weapon = 0;
+            } else {
+                e->ammo[0] = 9999; e->ammo[1] = 9999; e->ammo[2] = 9999; e->ammo[3] = 9999;
+                e->weapon = 2;
+            }
+            game_respawn_player(g, slot);
+            return slot;
+        }
+    }
+    return -1;
+}
+
+int game_add_bot(Game* g) {
+    static int bot_counter = 0;
+    char name[32];
+    const char* bot_names[] = {
+        "Klesk", "Xaero", "Grunt", "Sarge", "Orbb", "Major", "Visor", "Hunter",
+        "Anarki", "Mynx", "Doom", "Ranger"
+    };
+    snprintf(name, sizeof(name), "%s",
+             bot_names[bot_counter++ % (int)(sizeof(bot_names)/sizeof(bot_names[0]))]);
+    int slot = game_add_player(g, name);
+    if (slot >= 0) g->player_is_bot[slot] = true;
+    return slot;
+}
+
+void game_remove_player(Game* g, int slot) {
+    if (slot < 0 || slot >= OAS_MAX_PLAYERS) return;
+    g->player_connected[slot] = false;
+    g->player_is_bot[slot] = false;
+    g->player_names[slot][0] = 0;
+    OasEntity* e = game_player_entity(g, slot);
+    if (e) e->active = 0;
+}
+
+OasEntity* game_find_spawn(Game* g, int team) {
+    OasEntity* candidates[64];
+    int n = 0;
+    /* First pass: team-matching spawns if we're on a team */
+    if (team == 1 || team == 2) {
+        for (int i = 0; i < g->ent_count && n < 64; i++) {
+            if (g->ents[i].active && g->ents[i].type == ENT_SPAWN &&
+                g->ents[i].team == (uint8_t)team) {
+                candidates[n++] = &g->ents[i];
+            }
+        }
+        if (n > 0) return candidates[GetRandomValue(0, n - 1)];
+    }
+    /* Fallback: any spawn */
+    for (int i = 0; i < g->ent_count && n < 64; i++) {
+        if (g->ents[i].active && g->ents[i].type == ENT_SPAWN) {
+            candidates[n++] = &g->ents[i];
+        }
+    }
+    if (n == 0) return NULL;
+    return candidates[GetRandomValue(0, n - 1)];
+}
+
+void game_respawn_player(Game* g, int slot) {
+    OasEntity* e = game_player_entity(g, slot);
+    if (!e) return;
+    OasEntity* s = game_find_spawn(g, e->team);
+    if (s) {
+        e->pos = s->pos;
+        e->pos.y = 0.0f;   /* sit on floor, not floating above */
+        e->yaw = s->yaw;
+    } else {
+        e->pos = (Vector3){4, 0, 4};
+        e->yaw = 0;
+    }
+    e->vel = (Vector3){0, 0, 0};
+    e->pitch = 0;
+    e->health = 100;
+    e->flags &= ~(EF_DEAD | EF_CROUCHING);
+    e->flags |= EF_ON_GROUND;   /* start grounded so friction works immediately */
+    e->respawn_timer = 0;
+    e->spawn_protect = 3.0f;    /* 3 seconds of invulnerability, breaks on action */
+
+    if (g->mode == OAS_MODE_ARENA) {
+        e->ammo[0] = 999;
+        e->ammo[1] = 20;
+        e->ammo[2] = 5;
+        e->ammo[3] = 3;
+    }
+}
+
+void game_damage_player(Game* g, int victim, int attacker, int dmg, int weapon) {
+    if (victim < 0 || victim >= OAS_MAX_PLAYERS) return;
+    OasEntity* ve = game_player_entity(g, victim);
+    if (!ve || (ve->flags & EF_DEAD)) return;
+
+    /* Cheat: god mode ignores all incoming damage for the local player */
+    if (victim == g->local_player_slot && console_god_mode()) {
+        return;
+    }
+
+    /* Spawn protection blocks all incoming damage (except self-damage so
+     * rocket jumping still consumes HP if you fire during your protection). */
+    if (ve->spawn_protect > 0.0f && victim != attacker) {
+        return;
+    }
+
+    /* Friendly fire prevention: in team modes, same-team hits deal no damage
+     * (except self-damage, which still applies for rocket jumping). */
+    bool team_mode = (g->mode == OAS_MODE_TDM || g->mode == OAS_MODE_CTF);
+    if (team_mode && attacker >= 0 && attacker != victim) {
+        uint8_t va_team = g->player_teams[victim];
+        uint8_t at_team = g->player_teams[attacker];
+        if (va_team == at_team && va_team != 0) {
+            /* Same team, not self — no damage but still knockback (already applied) */
+            return;
+        }
+    }
+
+    /* Armor absorbs 2/3 of damage */
+    int absorbed = 0;
+    if (ve->armor > 0) {
+        absorbed = (dmg * 2) / 3;
+        if (absorbed > ve->armor) absorbed = ve->armor;
+        ve->armor -= (int16_t)absorbed;
+        dmg -= absorbed;
+    }
+    ve->health -= (int16_t)dmg;
+
+    /* Feedback flashes (only applies if victim/attacker is the local player) */
+    if (victim == g->local_player_slot) {
+        g->pain_flash = 0.3f;
+        snd_play(SND_PAIN);
+    }
+    if (attacker == g->local_player_slot && victim != attacker) {
+        g->hit_flash = 0.15f;
+        snd_play(SND_HIT);
+    }
+
+    if (ve->health <= 0) {
+        ve->flags |= EF_DEAD;
+        g->deaths[victim]++;
+        /* Record killer info if the local player was killed */
+        if (victim == g->local_player_slot) {
+            g->last_killer_slot   = (attacker != victim) ? attacker : -1;
+            g->last_killer_weapon = weapon;
+        }
+        if (attacker >= 0 && attacker != victim) {
+            g->score[attacker]++;
+            if (team_mode) {
+                uint8_t t = g->player_teams[attacker];
+                if (t == 1 || t == 2) g->team_score[t]++;
+            }
+        } else {
+            g->score[victim]--;
+        }
+
+        /* CTF: if the victim was carrying a flag, drop it */
+        if (g->mode == OAS_MODE_CTF) {
+            for (int t = 1; t <= 2; t++) {
+                if (g->flag_carrier[t] == victim) {
+                    g->flag_carrier[t] = -1;
+                    g->flag_return_timer[t] = 30.0f;  /* auto-return after 30s */
+                    /* Move flag entity to drop position */
+                    if (g->flag_ent_slot[t] >= 0) {
+                        OasEntity* fe = &g->ents[g->flag_ent_slot[t]];
+                        fe->pos = ve->pos;
+                        fe->pos.y = 0.0f;
+                        fe->flags &= ~EF_FLAG_CARRIED;
+                        fe->flags |= EF_FLAG_DROPPED;
+                    }
+                }
+            }
+        }
+
+        /* Death sound — spatial for others, centered for self */
+        if (victim == g->local_player_slot) {
+            snd_play(SND_DEATH);
+        } else {
+            OasEntity* me = game_player_entity(g, g->local_player_slot);
+            if (me) snd_play_at(SND_DEATH, ve->pos, me->pos, me->yaw);
+        }
+
+        /* Add to kill log */
+        if (g->killlog_count < 8) {
+            KillLogEntry* k = &g->killlog[g->killlog_count++];
+            strncpy(k->attacker,
+                    (attacker >= 0 && attacker != victim) ? g->player_names[attacker] : "",
+                    sizeof(k->attacker) - 1);
+            strncpy(k->victim, g->player_names[victim], sizeof(k->victim) - 1);
+            k->weapon = weapon;
+            k->time = 5.0f;
+        }
+
+        /* Bot chatter — killer or victim bots occasionally say something.
+         * Keeps singleplayer from feeling silent. */
+        if (attacker >= 0 && attacker != victim && g->player_is_bot[attacker]) {
+            /* 15% chance for killer bot to trash-talk */
+            if (GetRandomValue(0, 99) < 15) {
+                static const char* killer_lines[] = {
+                    "Too easy.", "gg", "Skill issue.", "Next.",
+                    "Haha!", "Try harder.", "Got 'em.",
+                    "That was satisfying.", "You should aim better.",
+                    "Better luck next time.", "Who's next?"
+                };
+                const char* line = killer_lines[GetRandomValue(0,
+                    (int)(sizeof(killer_lines)/sizeof(killer_lines[0])) - 1)];
+                game_chat_push(g, g->player_names[attacker],
+                               g->player_teams[attacker], line);
+            }
+        }
+        if (g->player_is_bot[victim]) {
+            /* 8% chance for victim bot to react */
+            if (GetRandomValue(0, 99) < 8) {
+                static const char* victim_lines[] = {
+                    "No way!", "Cheater.", "Lucky shot.",
+                    "I'll get you next time.", "Cheap kill.",
+                    "Bah.", "Ouch.", "Not fair!"
+                };
+                const char* line = victim_lines[GetRandomValue(0,
+                    (int)(sizeof(victim_lines)/sizeof(victim_lines[0])) - 1)];
+                game_chat_push(g, g->player_names[victim],
+                               g->player_teams[victim], line);
+            }
+        }
+
+        /* Spawn a small cloud of gib effects at the death position. These are
+         * short-lived ENT_EFFECT entities of kind=3 that render and tumble
+         * for a second or two before vanishing. */
+        for (int g_i = 0; g_i < 8; g_i++) {
+            OasEntity* gib = alloc_entity(g, ENT_EFFECT);
+            if (!gib) break;
+            gib->pos = ve->pos;
+            gib->pos.y += 1.0f + ((GetRandomValue(0, 100) - 50) * 0.01f);
+            /* Random initial velocity (feet-ish explosion) */
+            float ang = GetRandomValue(0, 628) * 0.01f;
+            float pwr = 3.0f + GetRandomValue(0, 50) * 0.1f;
+            gib->vel.x = cosf(ang) * pwr;
+            gib->vel.z = sinf(ang) * pwr;
+            gib->vel.y = 4.0f + GetRandomValue(0, 40) * 0.1f;
+            gib->lifetime = 1.6f + GetRandomValue(0, 40) * 0.01f;
+            gib->team = 3;   /* kind=3 means "gib" in render code */
+            gib->weapon = (uint8_t)GetRandomValue(0, 3);   /* variant */
+            /* Encode a color tint into pitch (hack) */
+            gib->pitch = (float)GetRandomValue(80, 120);
+        }
+
+        /* Drop a weapon/ammo pickup where the victim died — gives others
+         * a reason to engage kills. Prefers the weapon they were holding
+         * if it had ammo; otherwise drops whatever they had most of. */
+        if (g->mode != OAS_MODE_TACTICAL && g->mode != OAS_MODE_SANDBOX) {
+            int drop_kind = 0;      /* which PICKUP_* */
+            int drop_weapon = -1;
+            /* Priority: held weapon first if it had ammo */
+            if (ve->weapon == 1 && ve->ammo[1] >= 2) {
+                drop_weapon = 1; drop_kind = PICKUP_SHELLS;
+            } else if (ve->weapon == 2 && ve->ammo[2] >= 1) {
+                drop_weapon = 2; drop_kind = PICKUP_ROCKETS;
+            } else if (ve->weapon == 3 && ve->ammo[3] >= 1) {
+                drop_weapon = 3; drop_kind = PICKUP_RAILS;
+            } else {
+                /* Pick the highest-ammo non-pistol */
+                int best = 0, best_kind = 0;
+                if (ve->ammo[2] >= 1) { best = ve->ammo[2]; drop_weapon = 2; best_kind = PICKUP_ROCKETS; }
+                if (ve->ammo[3] * 3 > best) { best = ve->ammo[3] * 3; drop_weapon = 3; best_kind = PICKUP_RAILS; }
+                if (ve->ammo[1] / 2 > best) { best = ve->ammo[1] / 2; drop_weapon = 1; best_kind = PICKUP_SHELLS; }
+                drop_kind = best_kind;
+            }
+            if (drop_weapon > 0 && drop_kind > 0) {
+                OasEntity* pk = alloc_entity(g, ENT_PICKUP);
+                if (pk) {
+                    pk->pos = ve->pos;
+                    pk->pos.y = 0.3f;
+                    pk->team = (uint8_t)drop_kind;
+                    pk->owner = 0xFF;
+                    pk->flags = 0;   /* available immediately */
+                    pk->lifetime = 20.0f;   /* dropped pickups self-destruct */
+                    pk->respawn_timer = 0;
+                    /* Mark as "dropped" via the weapon field so update/render
+                     * can tell it apart from map pickups. */
+                    pk->weapon = (uint8_t)drop_weapon;
+                    pk->armor = 1;   /* sentinel: this is a dropped (non-respawning) pickup */
+                }
+            }
+        }
+
+        /* Respawn: Arena = 1.5s delay, Tactical = round end only */
+        if (g->mode != OAS_MODE_TACTICAL) {
+            ve->respawn_timer = 1.5f;
+        }
+    }
+}
+
+void game_spawn_effect(Game* g, Vector3 pos, float lifetime, int kind) {
+    OasEntity* e = alloc_entity(g, ENT_EFFECT);
+    if (!e) return;
+    e->pos = pos;
+    e->lifetime = lifetime;
+    e->team = (uint8_t)kind;
+}
+
+void game_apply_cmd(Game* g, int slot, const OasCmd* cmd) {
+    OasEntity* e = game_player_entity(g, slot);
+    if (!e) return;
+    if (e->flags & EF_DEAD) return;
+
+    /* Spawn protection breaks on deliberate movement or firing */
+    if (e->spawn_protect > 0.0f) {
+        bool moving = (cmd->forward != 0 || cmd->strafe != 0);
+        bool acting = (cmd->buttons & (CMD_FIRE | CMD_ALT_FIRE | CMD_JUMP)) != 0;
+        if (moving || acting) {
+            e->spawn_protect = 0.0f;
+        }
+    }
+
+    e->yaw = cmd->yaw;
+    e->pitch = cmd->pitch;
+    player_move(g, e, cmd, OAS_TICK_DT);
+    if (cmd->weapon_select > 0 && cmd->weapon_select <= OAS_MAX_WEAPONS) {
+        int want = cmd->weapon_select - 1;
+        if (e->ammo[want] > 0 || want == 0) {
+            /* Track previous weapon for Q quick-switch (local player only) */
+            if ((int)e->owner == g->local_player_slot && e->weapon != (uint8_t)want) {
+                g_last_weapon = e->weapon;
+                g_curr_weapon = (uint8_t)want;
+            }
+            e->weapon = (uint8_t)want;
+        }
+    }
+    if (cmd->buttons & CMD_FIRE)     weapons_fire(g, e, false);
+    if (cmd->buttons & CMD_ALT_FIRE) weapons_fire(g, e, true);
+
+    /* Pickup collision */
+    for (int i = 0; i < g->ent_count; i++) {
+        OasEntity* p = &g->ents[i];
+        if (!p->active || p->type != ENT_PICKUP) continue;
+        if (p->flags & EF_PICKED_UP) continue;
+        float d = Vector3Distance(p->pos, e->pos);
+        if (d < 1.2f) {
+            switch (p->team) {
+                case PICKUP_ARMOR:   e->armor = (e->armor + 50) > 150 ? 150 : e->armor + 50; break;
+                case PICKUP_HEALTH:  e->health = (e->health + 25) > 100 ? 100 : e->health + 25; break;
+                case PICKUP_ROCKETS: e->ammo[2] += 5; break;
+                case PICKUP_RAILS:   e->ammo[3] += 3; break;
+                case PICKUP_SHELLS:  e->ammo[1] += 10; break;
+            }
+            p->flags |= EF_PICKED_UP;
+            /* Dropped pickups (armor == 1 sentinel) vanish on pickup instead of
+             * respawning. Map pickups respawn on a 15s timer as before. */
+            if (p->armor == 1) {
+                p->active = 0;
+            } else {
+                p->respawn_timer = 15.0f;
+            }
+            /* Pickup chime for the local player only */
+            if ((int)e->owner == g->local_player_slot) {
+                snd_play(SND_PICKUP);
+            }
+        }
+    }
+
+    /* CTF flag interactions */
+    if (g->mode == OAS_MODE_CTF) {
+        uint8_t my_team = g->player_teams[slot];
+        for (int t = 1; t <= 2; t++) {
+            if (g->flag_ent_slot[t] < 0) continue;
+            OasEntity* fe = &g->ents[g->flag_ent_slot[t]];
+            if (!fe->active) continue;
+            float d = Vector3Distance(fe->pos, e->pos);
+
+            if (t == my_team) {
+                /* My own team's flag — two possible interactions */
+                /* 1. If carrying enemy flag AND our flag is home: capture! */
+                int enemy_team = (my_team == 1) ? 2 : 1;
+                if (g->flag_carrier[enemy_team] == slot &&
+                    (fe->flags & EF_FLAG_AT_BASE) && d < 1.5f) {
+                    /* Score the capture */
+                    g->team_score[my_team]++;
+                    g->score[slot] += 5;   /* bonus to personal score */
+                    /* Return enemy flag to its home */
+                    if (g->flag_ent_slot[enemy_team] >= 0) {
+                        OasEntity* ef = &g->ents[g->flag_ent_slot[enemy_team]];
+                        ef->pos = g->flag_home[enemy_team];
+                        ef->flags = EF_FLAG_AT_BASE;
+                    }
+                    g->flag_carrier[enemy_team] = -1;
+                    g->flag_return_timer[enemy_team] = 0;
+                    /* Announcement */
+                    snprintf(g->ctf_announce, sizeof(g->ctf_announce),
+                             "%s TEAM CAPTURED THE FLAG!",
+                             my_team == 1 ? "RED" : "BLUE");
+                    g->ctf_announce_timer = 4.0f;
+                    if (g->local_player_slot == slot) snd_play(SND_PICKUP);
+                    /* Bot chatter on capture */
+                    if (g->player_is_bot[slot] && GetRandomValue(0, 99) < 40) {
+                        static const char* cap_lines[] = {
+                            "Got it!", "Score!", "Who's the champion now?",
+                            "Point for us!", "That's how it's done.",
+                            "Flag captured!", "Too easy!",
+                        };
+                        const char* line = cap_lines[GetRandomValue(0,
+                            (int)(sizeof(cap_lines)/sizeof(cap_lines[0])) - 1)];
+                        game_chat_push(g, g->player_names[slot],
+                                       g->player_teams[slot], line);
+                    }
+                }
+                /* 2. If own flag is dropped and I touch it, return it */
+                if ((fe->flags & EF_FLAG_DROPPED) && d < 1.5f) {
+                    fe->pos = g->flag_home[my_team];
+                    fe->flags = EF_FLAG_AT_BASE;
+                    g->flag_return_timer[my_team] = 0;
+                    g->score[slot] += 1;   /* small return bonus */
+                    snprintf(g->ctf_announce, sizeof(g->ctf_announce),
+                             "%s FLAG RETURNED", my_team == 1 ? "RED" : "BLUE");
+                    g->ctf_announce_timer = 2.0f;
+                    if ((int)e->owner == g->local_player_slot) snd_play(SND_PICKUP);
+                    if (g->player_is_bot[slot] && GetRandomValue(0, 99) < 25) {
+                        static const char* ret_lines[] = {
+                            "Got our flag back.", "Saved it.",
+                            "Defense wins games.", "Returned!",
+                        };
+                        const char* line = ret_lines[GetRandomValue(0,
+                            (int)(sizeof(ret_lines)/sizeof(ret_lines[0])) - 1)];
+                        game_chat_push(g, g->player_names[slot],
+                                       g->player_teams[slot], line);
+                    }
+                }
+            } else {
+                /* Enemy team's flag — pick it up if touched */
+                if (!(fe->flags & EF_FLAG_CARRIED) && d < 1.5f) {
+                    g->flag_carrier[t] = slot;
+                    fe->flags = EF_FLAG_CARRIED;
+                    g->flag_return_timer[t] = 0;
+                    snprintf(g->ctf_announce, sizeof(g->ctf_announce),
+                             "%s HAS THE %s FLAG!",
+                             g->player_names[slot],
+                             t == 1 ? "RED" : "BLUE");
+                    g->ctf_announce_timer = 2.5f;
+                    if ((int)e->owner == g->local_player_slot) snd_play(SND_PICKUP);
+                    if (g->player_is_bot[slot] && GetRandomValue(0, 99) < 30) {
+                        static const char* grab_lines[] = {
+                            "Got the flag!", "Incoming!",
+                            "Cover me!", "I have it!",
+                            "Heading back!",
+                        };
+                        const char* line = grab_lines[GetRandomValue(0,
+                            (int)(sizeof(grab_lines)/sizeof(grab_lines[0])) - 1)];
+                        game_chat_push(g, g->player_names[slot],
+                                       g->player_teams[slot], line);
+                    }
+                }
+            }
+        }
+    }
+}
+
+void game_tick(Game* g) {
+    if (g->paused) return;
+    g->tick++;
+    g->round_time += OAS_TICK_DT;
+
+    /* Bots think */
+    for (int slot = 0; slot < OAS_MAX_PLAYERS; slot++) {
+        if (g->player_connected[slot] && g->player_is_bot[slot]) {
+            OasCmd bc = bot_think(g, slot);
+            game_apply_cmd(g, slot, &bc);
+        }
+    }
+
+    /* Projectiles and effects */
+    weapons_tick(g, OAS_TICK_DT);
+    for (int i = 0; i < g->ent_count; i++) {
+        OasEntity* e = &g->ents[i];
+        if (!e->active) continue;
+        if (e->type == ENT_EFFECT) {
+            /* Gibs (team == 3) are physics-animated — apply gravity and update
+             * position so they tumble through the air before vanishing. */
+            if (e->team == 3) {
+                e->vel.y -= OAS_GRAVITY * OAS_TICK_DT;
+                e->pos.x += e->vel.x * OAS_TICK_DT;
+                e->pos.y += e->vel.y * OAS_TICK_DT;
+                e->pos.z += e->vel.z * OAS_TICK_DT;
+                /* Crude ground stick so they don't fall through floor */
+                if (e->pos.y < 0.1f) {
+                    e->pos.y = 0.1f;
+                    e->vel.y = -e->vel.y * 0.3f;  /* small bounce */
+                    e->vel.x *= 0.5f;
+                    e->vel.z *= 0.5f;
+                }
+            }
+            e->lifetime -= OAS_TICK_DT;
+            if (e->lifetime <= 0) e->active = 0;
+        } else if (e->type == ENT_PICKUP && (e->flags & EF_PICKED_UP)) {
+            e->respawn_timer -= OAS_TICK_DT;
+            if (e->respawn_timer <= 0) e->flags &= ~EF_PICKED_UP;
+        } else if (e->type == ENT_PICKUP && e->armor == 1 && e->lifetime > 0) {
+            /* Dropped pickup — decays after lifetime expires */
+            e->lifetime -= OAS_TICK_DT;
+            if (e->lifetime <= 0) e->active = 0;
+        } else if (e->type == ENT_PLAYER && (e->flags & EF_DEAD)) {
+            if (e->respawn_timer > 0) {
+                e->respawn_timer -= OAS_TICK_DT;
+                if (e->respawn_timer <= 0) game_respawn_player(g, e->owner);
+            }
+        }
+        if (e->fire_anim > 0) e->fire_anim -= OAS_TICK_DT;
+        if (e->spawn_protect > 0) e->spawn_protect -= OAS_TICK_DT;
+    }
+
+    /* Decay UI feedback */
+    if (g->hit_flash > 0)  g->hit_flash  -= OAS_TICK_DT;
+    if (g->pain_flash > 0) g->pain_flash -= OAS_TICK_DT;
+    if (g->ctf_announce_timer > 0) g->ctf_announce_timer -= OAS_TICK_DT;
+    game_chat_tick(g, OAS_TICK_DT);
+
+    /* CTF: update flag positions and return timers */
+    if (g->mode == OAS_MODE_CTF) {
+        for (int t = 1; t <= 2; t++) {
+            if (g->flag_ent_slot[t] < 0) continue;
+            OasEntity* fe = &g->ents[g->flag_ent_slot[t]];
+            if (!fe->active) continue;
+
+            int carrier = g->flag_carrier[t];
+            if (carrier >= 0) {
+                /* Flag stays with carrier */
+                OasEntity* ce = game_player_entity(g, carrier);
+                if (ce && !(ce->flags & EF_DEAD)) {
+                    fe->pos = ce->pos;
+                    fe->pos.y += 1.2f;   /* hover above their head */
+                }
+            } else if (fe->flags & EF_FLAG_DROPPED) {
+                /* Count down to auto-return */
+                g->flag_return_timer[t] -= OAS_TICK_DT;
+                if (g->flag_return_timer[t] <= 0) {
+                    fe->pos = g->flag_home[t];
+                    fe->flags = EF_FLAG_AT_BASE;
+                    snprintf(g->ctf_announce, sizeof(g->ctf_announce),
+                             "%s FLAG AUTO-RETURNED", t == 1 ? "RED" : "BLUE");
+                    g->ctf_announce_timer = 2.0f;
+                }
+            }
+        }
+    }
+    for (int k = 0; k < g->killlog_count; k++) {
+        g->killlog[k].time -= OAS_TICK_DT;
+    }
+    /* Compact kill log */
+    int w = 0;
+    for (int k = 0; k < g->killlog_count; k++) {
+        if (g->killlog[k].time > 0) g->killlog[w++] = g->killlog[k];
+    }
+    g->killlog_count = w;
+
+    /* Match end */
+    if (!g->match_ended) {
+        /* Time limit — applies to all scoring modes. On timeout, highest
+         * score wins (team scores for team modes, per-player for FFA). */
+        if (g->time_limit > 0.0f && g->round_time >= g->time_limit) {
+            if (g->mode == OAS_MODE_TDM || g->mode == OAS_MODE_CTF) {
+                g->match_ended = true;
+                g->winner_slot = -1;
+                /* Higher team score wins; equal = no winner (draw) */
+                if (g->team_score[1] > g->team_score[2])      g->winner_team = 1;
+                else if (g->team_score[2] > g->team_score[1]) g->winner_team = 2;
+                else                                           g->winner_team = 0;
+                g->match_end_timer = 0.0f;
+            } else if (g->mode == OAS_MODE_ARENA) {
+                int best_slot = -1, best_score = -99999;
+                for (int i = 0; i < OAS_MAX_PLAYERS; i++) {
+                    if (!g->player_connected[i]) continue;
+                    if (g->score[i] > best_score) {
+                        best_score = g->score[i];
+                        best_slot = i;
+                    }
+                }
+                g->match_ended = true;
+                g->winner_slot = best_slot;
+                g->winner_team = 0;
+                g->match_end_timer = 0.0f;
+            }
+        }
+        if (!g->match_ended && g->mode == OAS_MODE_ARENA) {
+            for (int i = 0; i < OAS_MAX_PLAYERS; i++) {
+                if (g->score[i] >= g->frag_limit) {
+                    g->match_ended = true;
+                    g->winner_slot = i;
+                    g->winner_team = 0;
+                    g->match_end_timer = 0.0f;
+                    break;
+                }
+            }
+        } else if (!g->match_ended &&
+                   (g->mode == OAS_MODE_TDM || g->mode == OAS_MODE_CTF)) {
+            for (int t = 1; t <= 2; t++) {
+                if (g->team_score[t] >= g->frag_limit) {
+                    g->match_ended = true;
+                    g->winner_slot = -1;
+                    g->winner_team = t;
+                    g->match_end_timer = 0.0f;
+                    break;
+                }
+            }
+        }
+    } else {
+        g->match_end_timer += OAS_TICK_DT;
+        /* Auto-restart after 8 seconds: reset scores, rotate map every N rounds. */
+        if (g->match_end_timer >= 8.0f) {
+            game_restart_match(g);
+        }
+    }
+}
+
+/* ---- Match restart / map rotation ---- */
+
+/* Map rotation tables per gamemode. Keep these in sync with the maps that
+ * exist in assets/maps/. If a mode has only one map, it just replays it. */
+static const char* MAP_ROT_FFA[] = { "dm_tower", "dm_arena", "dm_vertigo", NULL };
+static const char* MAP_ROT_TDM[] = { "dm_tower", "dm_arena", "dm_vertigo", NULL };
+static const char* MAP_ROT_CTF[] = { "ctf_twin", NULL };
+
+/* How many matches on a given map before rotating. With 2 matches per map,
+ * the "current map" stays long enough for players to settle in but eventually
+ * rotates. */
+/* OAS_MATCHES_PER_MAP defined in common.h so render.c can read it too */
+
+static void get_map_rotation(const Game* g, const char* const** out_list, int* out_count) {
+    const char* const* list = MAP_ROT_FFA;
+    switch (g->mode) {
+        case OAS_MODE_TDM: list = MAP_ROT_TDM; break;
+        case OAS_MODE_CTF: list = MAP_ROT_CTF; break;
+        default:           list = MAP_ROT_FFA; break;
+    }
+    int n = 0;
+    while (list[n]) n++;
+    *out_list = list;
+    *out_count = n;
+}
+
+void game_restart_match(Game* g) {
+    /* Decide whether to rotate the map */
+    const char* const* rot;
+    int rot_n;
+    get_map_rotation(g, &rot, &rot_n);
+    g->matches_on_map++;
+    bool rotate = (rot_n > 1) && (g->matches_on_map >= OAS_MATCHES_PER_MAP);
+    const char* next_map = g->map_name;
+    if (rotate) {
+        /* Find current map index in rotation and pick next */
+        int idx = 0;
+        for (int i = 0; i < rot_n; i++) {
+            if (strcmp(rot[i], g->map_name) == 0) { idx = i; break; }
+        }
+        idx = (idx + 1) % rot_n;
+        next_map = rot[idx];
+        g->matches_on_map = 0;
+    }
+
+    /* Reset scores, match-end flags, kill log */
+    memset(g->score, 0, sizeof(g->score));
+    memset(g->deaths, 0, sizeof(g->deaths));
+    memset(g->team_score, 0, sizeof(g->team_score));
+    g->killlog_count = 0;
+    g->match_ended = false;
+    g->match_end_timer = 0.0f;
+    g->winner_slot = -1;
+    g->winner_team = 0;
+    g->round_time = 0.0f;
+    g->ctf_announce_timer = 0.0f;
+    g->ctf_announce[0] = '\0';
+
+    /* If rotating, load the next map; otherwise just respawn everyone on the
+     * same map and reset pickup/flag state. */
+    if (rotate) {
+        game_load_map(g, next_map);
+    } else {
+        /* Reset pickups */
+        for (int i = 0; i < g->ent_count; i++) {
+            OasEntity* e = &g->ents[i];
+            if (e->active && e->type == ENT_PICKUP) {
+                e->flags &= ~EF_PICKED_UP;
+                e->respawn_timer = 0;
+            }
+        }
+        /* Reset flags to home bases */
+        if (g->mode == OAS_MODE_CTF) {
+            for (int t = 1; t <= 2; t++) {
+                if (g->flag_ent_slot[t] >= 0) {
+                    OasEntity* fe = &g->ents[g->flag_ent_slot[t]];
+                    fe->pos = g->flag_home[t];
+                    fe->flags = EF_FLAG_AT_BASE;
+                }
+                g->flag_carrier[t] = -1;
+                g->flag_return_timer[t] = 0;
+            }
+        }
+        /* Respawn all connected players */
+        for (int slot = 0; slot < OAS_MAX_PLAYERS; slot++) {
+            if (g->player_connected[slot]) game_respawn_player(g, slot);
+        }
+    }
+}
+
+/* Per-frame input buffers. Accumulated in game_poll_input (called every frame
+ * from main.c) and consumed in game_build_local_cmd (called once per tick).
+ * This is necessary because IsKeyPressed / GetMouseWheelMove are frame-scoped:
+ * if we only sampled them in the tick, keypresses happening on frames between
+ * ticks (at 1000+ FPS vs 60Hz tick) would be silently lost. */
+static uint8_t g_pending_weapon_select = 0;
+static bool    g_pending_quick_switch  = false;
+static float   g_pending_wheel         = 0.0f;
+
+void game_poll_input(Game* g) {
+    (void)g;
+    for (int k = KEY_ONE; k <= KEY_FOUR; k++) {
+        if (IsKeyPressed(k)) g_pending_weapon_select = (uint8_t)(k - KEY_ONE + 1);
+    }
+    if (IsKeyPressed(KEY_Q)) g_pending_quick_switch = true;
+    g_pending_wheel += GetMouseWheelMove();
+}
+
+void game_build_local_cmd(Game* g) {
+    OasCmd c = {0};
+    c.tick = g->tick;
+    if (g->paused) {
+        c.yaw = g->local_cmd.yaw;
+        c.pitch = g->local_cmd.pitch;
+        g->local_cmd = c;
+        return;
+    }
+    /* When chat/console is open, freeze movement/firing but keep facing
+     * direction so we don't suddenly snap when closed. */
+    if (g->chat_open || console_is_open()) {
+        (void)GetMouseDelta();
+        c.yaw = g->local_cmd.yaw;
+        c.pitch = g->local_cmd.pitch;
+        g->local_cmd = c;
+        return;
+    }
+    if (IsKeyDown(KEY_W)) c.forward += 1.0f;
+    if (IsKeyDown(KEY_S)) c.forward -= 1.0f;
+    if (IsKeyDown(KEY_D)) c.strafe  += 1.0f;
+    if (IsKeyDown(KEY_A)) c.strafe  -= 1.0f;
+    if (IsKeyDown(KEY_SPACE))        c.buttons |= CMD_JUMP;
+    if (IsKeyDown(KEY_LEFT_CONTROL)) c.buttons |= CMD_CROUCH;
+    if (IsKeyDown(KEY_E))            c.buttons |= CMD_USE;
+    if (IsMouseButtonDown(MOUSE_BUTTON_LEFT))  c.buttons |= CMD_FIRE;
+    if (IsMouseButtonDown(MOUSE_BUTTON_RIGHT)) c.buttons |= CMD_ALT_FIRE;
+
+    Vector2 md = GetMouseDelta();
+    /* Periodic mouse delta logging for Linux mouse-roughness diagnosis.
+     * Dumps once per second at LOG_D so oas.log can be inspected after
+     * a test run. Examine the distribution — chunky integer-only values
+     * indicate X11 polling quantization; large gaps indicate dropped
+     * frames. */
+    {
+        static int md_log_counter = 0;
+        if (++md_log_counter >= 60) {
+            md_log_counter = 0;
+            LOG_D("mouse dx=%.3f dy=%.3f sens=%.3f fps=%d",
+                  md.x, md.y, g_settings.mouse_sensitivity, GetFPS());
+        }
+    }
+    static float yaw = 0.0f, pitch = 0.0f;
+    const float base_sens = 0.0045f;
+    float sens = base_sens * g_settings.mouse_sensitivity;
+    yaw   -= md.x * sens;
+    pitch -= (g_settings.invert_mouse_y ? -md.y : md.y) * sens;
+    pitch = oas_clampf(pitch, -1.55f, 1.55f);
+    c.yaw = yaw;
+    c.pitch = pitch;
+
+    /* Consume buffered weapon-select input — priority: number key > Q > wheel */
+    if (g_pending_weapon_select > 0) {
+        c.weapon_select = g_pending_weapon_select;
+        g_pending_weapon_select = 0;
+        g_pending_wheel = 0.0f;  /* cancel any pending wheel — explicit key wins */
+    } else if (g_pending_quick_switch) {
+        if (g_last_weapon != g_curr_weapon) {
+            c.weapon_select = (uint8_t)(g_last_weapon + 1);
+        }
+        g_pending_quick_switch = false;
+    } else if (fabsf(g_pending_wheel) >= 0.5f && g->local_player_slot >= 0) {
+        OasEntity* me = game_player_entity(g, g->local_player_slot);
+        if (me) {
+            int dir = g_pending_wheel > 0 ? 1 : -1;
+            int steps = (int)fabsf(g_pending_wheel);
+            if (steps < 1) steps = 1;
+            if (steps > 4) steps = 4;   /* clamp: can't cycle more than weapon count */
+            int w = me->weapon;
+            for (int s = 0; s < steps; s++) {
+                int candidate = w;
+                for (int tries = 0; tries < 4; tries++) {
+                    candidate = (candidate + dir + 4) % 4;
+                    if (me->ammo[candidate] > 0 || candidate == 0) {
+                        w = candidate;
+                        break;
+                    }
+                }
+            }
+            c.weapon_select = (uint8_t)(w + 1);
+            g_pending_wheel = 0.0f;
+        }
+    }
+
+    g->local_cmd = c;
+}
+
+void game_predict_local(Game* g) {
+    /* When we're the host, the server already applied our cmd in its own
+     * net_server_poll -> game_apply_cmd path. Running physics again here
+     * would double up gravity, friction, and acceleration — causing the
+     * "ice skating, bouncing, auto-jumping" feel. Only predict on real
+     * remote-server connections where we want input to feel instant. */
+    if (g->is_host) return;
+    if (g->local_player_slot >= 0) {
+        game_apply_cmd(g, g->local_player_slot, &g->local_cmd);
+    }
+}
+
+/* ---- Chat ---- */
+
+void game_chat_push(Game* g, const char* name, uint8_t team, const char* text) {
+    if (!g || !text) return;
+    /* Shift older messages down if at capacity */
+    int cap = (int)(sizeof(g->chat_log) / sizeof(g->chat_log[0]));
+    if (g->chat_log_count >= cap) {
+        for (int i = 0; i < cap - 1; i++) g->chat_log[i] = g->chat_log[i + 1];
+        g->chat_log_count = cap - 1;
+    }
+    int i = g->chat_log_count++;
+    snprintf(g->chat_log[i].text, sizeof(g->chat_log[i].text),
+             "%s: %s", name ? name : "?", text);
+    g->chat_log[i].time = 10.0f;   /* visible for 10 seconds */
+    g->chat_log[i].team = team;
+}
+
+void game_chat_tick(Game* g, float dt) {
+    if (!g) return;
+    int w = 0;
+    for (int i = 0; i < g->chat_log_count; i++) {
+        g->chat_log[i].time -= dt;
+        /* Keep messages visible while chat is open even if expired */
+        if (g->chat_log[i].time > 0 || g->chat_open) {
+            if (w != i) g->chat_log[w] = g->chat_log[i];
+            w++;
+        }
+    }
+    g->chat_log_count = w;
+}

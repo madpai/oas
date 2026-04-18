@@ -1,0 +1,118 @@
+# OAS log opened at 2026-04-18 14:16:24
+14:16:24.942 INFO  OAS v0.6.4 starting (argc=1)
+14:16:25.221 INFO  [sound] loaded custom assets/sounds/pistol.wav
+14:16:25.221 INFO  [sound] loaded custom assets/sounds/shotgun.wav
+14:16:25.221 INFO  [sound] loaded custom assets/sounds/rocket_fire.wav
+14:16:25.221 INFO  [sound] loaded custom assets/sounds/rocket_explode.wav
+14:16:25.222 INFO  [sound] loaded custom assets/sounds/rail.wav
+14:16:25.222 INFO  [sound] loaded custom assets/sounds/hit.wav
+14:16:25.222 INFO  [sound] loaded custom assets/sounds/pain.wav
+14:16:25.222 INFO  [sound] loaded custom assets/sounds/death.wav
+14:16:25.222 INFO  [sound] loaded custom assets/sounds/jump.wav
+14:16:25.222 INFO  [sound] loaded custom assets/sounds/land.wav
+14:16:25.223 INFO  [sound] loaded custom assets/sounds/pickup.wav
+14:16:25.223 INFO  [sound] loaded custom assets/sounds/ui_click.wav
+14:16:25.223 INFO  [sound] loaded custom assets/sounds/ui_hover.wav
+14:16:31.108 INFO  [map] loaded dm_tower: 22x22, 15 spawns
+14:16:31.108 INFO  [net] server listening on :27960
+14:16:31.108 INFO  [net] connecting to 127.0.0.1:27960
+14:16:31.140 INFO  [net] client connected
+14:16:31.156 INFO  [net] client connected, slot=3
+14:16:31.157 INFO  [net] welcomed as slot 3 on map dm_tower
+14:16:32.106 DEBUG mouse dx=10.000 dy=0.000 sens=1.000 fps=2198
+14:16:33.106 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=2327
+14:16:34.106 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=2339
+14:16:34.857 INFO  debug overlay ON
+14:16:35.106 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1985
+14:16:36.106 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1848
+14:16:36.831 DEBUG console open
+14:16:37.753 DEBUG console closed
+14:16:38.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1849
+14:16:39.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1516
+14:16:40.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1192
+14:16:41.023 DEBUG mouse dx=2.000 dy=-1.000 sens=1.000 fps=1274
+14:16:42.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1491
+14:16:43.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1439
+14:16:44.023 DEBUG mouse dx=0.000 dy=17.000 sens=1.000 fps=1770
+14:16:45.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1490
+14:16:46.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1408
+14:16:47.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1653
+14:16:48.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1120
+14:16:49.023 DEBUG mouse dx=7.000 dy=0.000 sens=1.000 fps=1650
+14:16:50.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1659
+14:16:51.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1788
+14:16:52.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1775
+14:16:53.023 DEBUG mouse dx=0.000 dy=-1.000 sens=1.000 fps=1821
+14:16:54.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1777
+14:16:55.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1776
+14:16:56.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1787
+14:16:57.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1513
+14:16:58.023 DEBUG mouse dx=10.000 dy=0.000 sens=1.000 fps=1519
+14:16:59.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1759
+14:17:00.023 DEBUG mouse dx=2.000 dy=0.000 sens=1.000 fps=1400
+14:17:01.023 DEBUG mouse dx=-1.000 dy=0.000 sens=1.000 fps=1221
+14:17:02.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1158
+14:17:03.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1286
+14:17:04.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1694
+14:17:05.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1841
+14:17:06.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1793
+14:17:07.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1755
+14:17:08.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1695
+14:17:09.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1783
+14:17:10.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1762
+14:17:11.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1587
+14:17:12.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1511
+14:17:13.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1361
+14:17:14.023 DEBUG mouse dx=4.000 dy=-1.000 sens=1.000 fps=1754
+14:17:15.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1752
+14:17:16.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1561
+14:17:17.023 DEBUG mouse dx=1.000 dy=0.000 sens=1.000 fps=1467
+14:17:18.023 DEBUG mouse dx=-2.000 dy=-1.000 sens=1.000 fps=1331
+14:17:19.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1650
+14:17:20.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1721
+14:17:21.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1664
+14:17:22.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1778
+14:17:23.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1753
+14:17:24.023 DEBUG mouse dx=0.000 dy=-1.000 sens=1.000 fps=1402
+14:17:25.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1355
+14:17:26.023 DEBUG mouse dx=-8.000 dy=0.000 sens=1.000 fps=1427
+14:17:27.023 DEBUG mouse dx=0.000 dy=-2.000 sens=1.000 fps=1405
+14:17:28.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1398
+14:17:29.023 DEBUG mouse dx=1.000 dy=-1.000 sens=1.000 fps=1778
+14:17:30.023 DEBUG mouse dx=4.000 dy=0.000 sens=1.000 fps=1706
+14:17:31.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1616
+14:17:32.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1647
+14:17:33.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1708
+14:17:34.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1618
+14:17:35.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1774
+14:17:36.023 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1499
+14:17:39.990 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1200
+14:17:40.989 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1472
+14:17:43.340 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1805
+14:17:45.673 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1706
+14:17:46.673 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1796
+14:17:47.673 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1746
+14:17:48.673 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1706
+14:17:49.673 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1694
+14:17:50.673 DEBUG mouse dx=7.000 dy=-1.000 sens=1.000 fps=1471
+14:17:51.673 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1307
+14:17:52.673 DEBUG mouse dx=15.000 dy=0.000 sens=1.000 fps=1446
+14:17:53.673 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1542
+14:17:54.673 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1737
+14:17:55.673 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1491
+14:17:56.674 DEBUG mouse dx=-8.000 dy=1.000 sens=1.000 fps=1194
+14:17:57.674 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1098
+14:17:58.673 DEBUG mouse dx=-4.000 dy=-3.000 sens=1.000 fps=891
+14:17:59.673 DEBUG mouse dx=0.000 dy=1.000 sens=1.000 fps=955
+14:18:00.673 DEBUG mouse dx=-2.000 dy=1.000 sens=1.000 fps=1534
+14:18:01.673 DEBUG mouse dx=-5.000 dy=1.000 sens=1.000 fps=1673
+14:18:02.673 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1708
+14:18:03.673 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1733
+14:18:04.673 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1727
+14:18:05.673 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1758
+14:18:06.673 DEBUG mouse dx=0.000 dy=0.000 sens=1.000 fps=1751
+14:18:07.673 DEBUG mouse dx=4.000 dy=-3.000 sens=1.000 fps=1726
+14:18:08.673 DEBUG mouse dx=-4.000 dy=1.000 sens=1.000 fps=1736
+14:18:09.673 DEBUG mouse dx=0.000 dy=3.000 sens=1.000 fps=1728
+14:18:10.673 DEBUG mouse dx=0.000 dy=2.000 sens=1.000 fps=1698
+14:18:12.454 INFO  OAS exiting cleanly

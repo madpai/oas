@@ -1,0 +1,105 @@
+#define _POSIX_C_SOURCE 200809L
+#include "log.h"
+#include <stdio.h>
+#include <stdarg.h>
+#include <string.h>
+#include <time.h>
+
+static FILE*    g_file = NULL;
+static LogLevel g_file_level   = LL_DEBUG;
+static LogLevel g_stderr_level = LL_INFO;
+
+/* Ring buffer — newest entry at index (g_ring_next-1) % LOG_RING_LINES */
+static char     g_ring[LOG_RING_LINES][LOG_RING_LINE_LEN];
+static LogLevel g_ring_lvl[LOG_RING_LINES];
+static int      g_ring_next = 0;   /* next slot to write */
+static int      g_ring_filled = 0; /* total written, up to LOG_RING_LINES */
+
+static const char* level_name(LogLevel l) {
+    switch (l) {
+        case LL_DEBUG: return "DEBUG";
+        case LL_INFO:  return "INFO ";
+        case LL_WARN:  return "WARN ";
+        case LL_ERROR: return "ERROR";
+    }
+    return "?????";
+}
+
+void log_init(const char* path) {
+    if (g_file) { fclose(g_file); g_file = NULL; }
+    if (path) {
+        g_file = fopen(path, "w");   /* truncate on open — keep runs distinct */
+        if (g_file) {
+            time_t t = time(NULL);
+            struct tm* lt = localtime(&t);
+            char when[64];
+            strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", lt);
+            fprintf(g_file, "# OAS log opened at %s\n", when);
+            fflush(g_file);
+        } else {
+            fprintf(stderr, "[log] could not open %s for writing\n", path);
+        }
+    }
+}
+
+void log_shutdown(void) {
+    if (g_file) { fclose(g_file); g_file = NULL; }
+}
+
+void log_set_file_level(LogLevel lvl)   { g_file_level   = lvl; }
+void log_set_stderr_level(LogLevel lvl) { g_stderr_level = lvl; }
+
+void log_msg(LogLevel lvl, const char* fmt, ...) {
+    /* Build the body once, then route to all sinks */
+    char body[LOG_RING_LINE_LEN];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(body, sizeof(body), fmt, ap);
+    va_end(ap);
+
+    /* Timestamp (wall clock, seconds.millis since midnight-ish is overkill —
+     * use plain HH:MM:SS.mmm). Portable: time() + gettimeofday() on POSIX,
+     * time() alone on Windows (millis subsecond is lost but we keep seconds). */
+    time_t raw_t;
+    int ms = 0;
+#if defined(_WIN32)
+    raw_t = time(NULL);
+    /* Windows doesn't expose POSIX clock_gettime without extra headers;
+     * sub-second precision not critical for a log timestamp. */
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    raw_t = ts.tv_sec;
+    ms = (int)(ts.tv_nsec / 1000000);
+#endif
+    struct tm* lt = localtime(&raw_t);
+    char tm_buf[32];
+    strftime(tm_buf, sizeof(tm_buf), "%H:%M:%S", lt);
+
+    /* File sink */
+    if (g_file && lvl >= g_file_level) {
+        fprintf(g_file, "%s.%03d %s %s\n", tm_buf, ms, level_name(lvl), body);
+        fflush(g_file);
+    }
+    /* stderr sink */
+    if (lvl >= g_stderr_level) {
+        fprintf(stderr, "%s %s\n", level_name(lvl), body);
+    }
+
+    /* Ring buffer (for on-screen overlay) — store body only */
+    strncpy(g_ring[g_ring_next], body, LOG_RING_LINE_LEN - 1);
+    g_ring[g_ring_next][LOG_RING_LINE_LEN - 1] = '\0';
+    g_ring_lvl[g_ring_next] = lvl;
+    g_ring_next = (g_ring_next + 1) % LOG_RING_LINES;
+    if (g_ring_filled < LOG_RING_LINES) g_ring_filled++;
+}
+
+const char* log_ring_get(int i_from_oldest, LogLevel* out_lvl) {
+    if (i_from_oldest < 0 || i_from_oldest >= g_ring_filled) return NULL;
+    int start = (g_ring_next - g_ring_filled + LOG_RING_LINES) % LOG_RING_LINES;
+    int idx = (start + i_from_oldest) % LOG_RING_LINES;
+    if (out_lvl) *out_lvl = g_ring_lvl[idx];
+    return g_ring[idx];
+}
+
+int log_ring_count(void) { return g_ring_filled; }

@@ -1,0 +1,66 @@
+# OpenArena Sandbox — ctf_twin
+# Two symmetric bases (red=left, blue=right) separated by a mid-battlefield.
+# Each base has the team's flag, player spawns, and some pickups.
+#
+# Grid legend:
+#   # = wall            . = ground floor (height 0)
+#   1 = low platform (1m)    2 = mid (2m)    3 = high (3m)    4 = upper (4m)
+#   _ = shallow pit (-1)     - = deep pit (-2)
+#   ^ = high ceiling (6)     * = atrium ceiling (8)
+size 36 22
+cellsize 2.0
+
+grid
+####################################
+#.......1............1.............#
+#.......1............1.............#
+#..11...........................11.#
+#..11...###................###..11.#
+#.......#..................#.......#
+#.......#..................#.......#
+#......11....**.....**....11.......#
+#......11....**.....**....11.......#
+#.......#..................#.......#
+#.......#..................#.......#
+#.......#..................#.......#
+#.......#..................#.......#
+#......11....**.....**....11.......#
+#......11....**.....**....11.......#
+#.......#..................#.......#
+#.......#..................#.......#
+#..11...###................###..11.#
+#..11...........................11.#
+#.......1............1.............#
+#.......1............1.............#
+####################################
+
+# Red base (left side)
+spawn player 6.0 22.0 0.0 1 0
+spawn player 8.0 20.0 0.0 1 0
+spawn player 8.0 24.0 0.0 1 0
+spawn player 10.0 22.0 0.0 1 0
+spawn flag_red 10.0 22.0 0.0
+
+# Blue base (right side)
+spawn player 62.0 22.0 3.14159 2 0
+spawn player 60.0 20.0 3.14159 2 0
+spawn player 60.0 24.0 3.14159 2 0
+spawn player 58.0 22.0 3.14159 2 0
+spawn flag_blue 58.0 22.0 3.14159
+
+# Red pickups (armor + health near base)
+spawn pickup 6.0  10.0 0.0 0 1
+spawn pickup 6.0  34.0 0.0 0 2
+spawn pickup 14.0 22.0 0.0 0 3
+
+# Blue pickups (mirror)
+spawn pickup 62.0 10.0 0.0 0 1
+spawn pickup 62.0 34.0 0.0 0 2
+spawn pickup 54.0 22.0 0.0 0 3
+
+# Mid-field: rails and rockets for power plays
+spawn pickup 34.0 22.0 0.0 0 0
+spawn pickup 34.0 14.0 0.0 0 4
+spawn pickup 34.0 30.0 0.0 0 4
+spawn pickup 28.0 22.0 0.0 0 3
+spawn pickup 40.0 22.0 0.0 0 3
