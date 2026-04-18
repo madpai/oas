@@ -72,8 +72,8 @@ static Texture2D gen_muzzle_tex(void) {
 void render_init(void) {
     tex_wall    = gen_checker_tex(128, 128, (Color){140, 80, 60, 255},
                                             (Color){100, 50, 40, 255}, 8);
-    tex_floor   = gen_checker_tex_smooth(128, 128, (Color){90, 90, 110, 255},
-                                            (Color){70, 70, 90, 255}, 8);
+    tex_floor   = gen_checker_tex_smooth(256, 256, (Color){95, 90, 115, 255},
+                                            (Color){55, 52, 70, 255}, 4);
     tex_ceiling = gen_checker_tex(128, 128, (Color){45, 45, 55, 255},
                                             (Color){35, 35, 45, 255}, 8);
     tex_muzzle  = gen_muzzle_tex();

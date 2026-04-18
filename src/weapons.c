@@ -191,10 +191,36 @@ void weapons_tick(Game* g, float dt) {
         bool exploded = false;
         if (len > 0.001f) {
             Vector3 dir = Vector3Scale(delta, 1.0f / len);
+
+            /* Wall collision (X/Z plane DDA) */
             float t = map_trace(g->map, e->pos, dir, len);
             if (t < len) {
                 next = Vector3Add(e->pos, Vector3Scale(dir, t));
                 exploded = true;
+            }
+
+            /* Floor/ceiling collision along Y.  map_trace is 2D so it misses
+             * surfaces parallel to the XZ plane.  Sample the cell at the
+             * endpoint and check if the path crosses floor_h or ceil_h. */
+            if (!exploded && g->map) {
+                float cs = g->map->cell_size;
+                int nx = (int)(next.x / cs);
+                int nz = (int)(next.z / cs);
+                Cell* nc = map_cell_at(g->map, nx, nz);
+                float floor_h = nc ? nc->floor_h : 0.0f;
+                float ceil_h  = nc ? nc->ceil_h  : 4.0f;
+                float dy = next.y - e->pos.y;
+                if (next.y <= floor_h && e->pos.y > floor_h) {
+                    float tf = (fabsf(dy) > 1e-6f) ? (e->pos.y - floor_h) / fabsf(dy) : 1.0f;
+                    next = Vector3Add(e->pos, Vector3Scale(delta, tf));
+                    next.y = floor_h;
+                    exploded = true;
+                } else if (next.y >= ceil_h && e->pos.y < ceil_h) {
+                    float tf = (fabsf(dy) > 1e-6f) ? (ceil_h - e->pos.y) / fabsf(dy) : 1.0f;
+                    next = Vector3Add(e->pos, Vector3Scale(delta, tf));
+                    next.y = ceil_h;
+                    exploded = true;
+                }
             }
         }
         /* Player collision check */
