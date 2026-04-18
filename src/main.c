@@ -174,7 +174,7 @@ int main(int argc, char** argv) {
     SetTraceLogLevel(LOG_WARNING);  /* quieter raylib */
     InitWindow(1280, 720, "OpenArena Sandbox");
     SetExitKey(0);  /* we handle ESC ourselves */
-    SetTargetFPS(0);
+    SetTargetFPS(250);
     InitAudioDevice();
 
     render_init();

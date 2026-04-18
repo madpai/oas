@@ -37,15 +37,16 @@ static Texture2D gen_checker_tex(int w, int h, Color a, Color b, int cells) {
     return t;
 }
 
-/* Same as gen_checker_tex but with mipmaps + trilinear filtering, which
- * eliminates the moire / shimmer at distance that the floor would otherwise
- * have. Use this for large tiled surfaces. */
+/* Checker texture with mipmaps + anisotropic 16x filtering for large tiled
+ * surfaces viewed at oblique angles (floors).  Trilinear alone creates visible
+ * mip-level transition bands on grazing surfaces; anisotropic filtering samples
+ * along the foreshortened axis so the mip level stays consistent row-to-row. */
 static Texture2D gen_checker_tex_smooth(int w, int h, Color a, Color b, int cells) {
     Image img = GenImageChecked(w, h, w / cells, h / cells, a, b);
     Texture2D t = LoadTextureFromImage(img);
     UnloadImage(img);
     GenTextureMipmaps(&t);
-    SetTextureFilter(t, TEXTURE_FILTER_TRILINEAR);
+    SetTextureFilter(t, TEXTURE_FILTER_ANISOTROPIC_16X);
     SetTextureWrap(t, TEXTURE_WRAP_REPEAT);
     return t;
 }
