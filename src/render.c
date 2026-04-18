@@ -37,12 +37,19 @@ static Texture2D gen_checker_tex(int w, int h, Color a, Color b, int cells) {
     return t;
 }
 
-/* Checker texture with mipmaps + anisotropic 16x filtering for large tiled
- * surfaces viewed at oblique angles (floors).  Trilinear alone creates visible
- * mip-level transition bands on grazing surfaces; anisotropic filtering samples
- * along the foreshortened axis so the mip level stays consistent row-to-row. */
-static Texture2D gen_checker_tex_smooth(int w, int h, Color a, Color b, int cells) {
-    Image img = GenImageChecked(w, h, w / cells, h / cells, a, b);
+/* Stone-tile floor texture: solid base with thin grout lines on a grid.
+ * Checkerboards produce horizontal-stripe artifacts at grazing angles because
+ * the alternating dark/light rows compress into a few pixels.  Grid lines on
+ * a solid base filter away cleanly — at distance you get a uniform stone color,
+ * no bands. tile_px is the tile size in pixels; grout lines are 1px wide. */
+static Texture2D gen_tile_tex(int w, int h, int tile_px, Color base, Color grout) {
+    Image img = GenImageColor(w, h, base);
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            if (x % tile_px == 0 || y % tile_px == 0)
+                ImageDrawPixel(&img, x, y, grout);
+        }
+    }
     Texture2D t = LoadTextureFromImage(img);
     UnloadImage(img);
     GenTextureMipmaps(&t);
@@ -73,8 +80,9 @@ static Texture2D gen_muzzle_tex(void) {
 void render_init(void) {
     tex_wall    = gen_checker_tex(128, 128, (Color){140, 80, 60, 255},
                                             (Color){100, 50, 40, 255}, 8);
-    tex_floor   = gen_checker_tex_smooth(256, 256, (Color){95, 90, 115, 255},
-                                            (Color){55, 52, 70, 255}, 4);
+    tex_floor   = gen_tile_tex(256, 256, 32,
+                               (Color){68, 62, 58, 255},
+                               (Color){90, 84, 78, 255});
     tex_ceiling = gen_checker_tex(128, 128, (Color){45, 45, 55, 255},
                                             (Color){35, 35, 45, 255}, 8);
     tex_muzzle  = gen_muzzle_tex();
