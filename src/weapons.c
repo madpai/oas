@@ -27,9 +27,9 @@ void weapons_init(Game* g) {
      *   Rail    — instant hit, zero spread, very long range. Two-shot kill at
      *             any distance. Slow ROF forces positioning over spam.
      */
-    WeaponDef pistol  = { "Pistol",          1, WPN_FIRE_HITSCAN,    17, 0.18f, 1, 0.004f, 0,     0,     1, YELLOW };
+    WeaponDef pistol  = { "Pistol",          1, WPN_FIRE_HITSCAN,    17, 0.28f, 1, 0.012f, 0,     0,     1, YELLOW };
     WeaponDef shotgun = { "Shotgun",         2, WPN_FIRE_HITSCAN,     9, 0.85f, 10, 0.05f, 0,     0,     1, ORANGE };
-    WeaponDef rocket  = { "Rocket Launcher", 3, WPN_FIRE_PROJECTILE, 85, 0.85f, 0, 0,      28.0f, 3.2f, 1, RED };
+    WeaponDef rocket  = { "Rocket Launcher", 3, WPN_FIRE_PROJECTILE, 100, 0.85f, 0, 0,     32.0f, 4.0f, 1, RED };
     WeaponDef rail    = { "Rail Gun",        4, WPN_FIRE_HITSCAN,   100, 1.5f,  1, 0.0f,   0,     0,     1, SKYBLUE };
     weapons_register(g, &pistol);
     weapons_register(g, &shotgun);
@@ -86,9 +86,14 @@ static void do_hitscan(Game* g, OasEntity* shooter, const WeaponDef* w) {
     Vector3 origin = Vector3Add(shooter->pos, (Vector3){0, OAS_EYE_HEIGHT, 0});
     for (int p = 0; p < w->pellets; p++) {
         Vector3 dir = view_forward(shooter);
-        if (w->spread > 0.0f) {
-            float rx = ((float)GetRandomValue(-1000, 1000) / 1000.0f) * w->spread;
-            float ry = ((float)GetRandomValue(-1000, 1000) / 1000.0f) * w->spread;
+        float hspeed = sqrtf(shooter->vel.x * shooter->vel.x +
+                             shooter->vel.z * shooter->vel.z);
+        /* Pistol bloom grows with movement — reward standing aimed shots */
+        float total_spread = w->spread;
+        if (shooter->weapon == 0) total_spread += hspeed * 0.008f;
+        if (total_spread > 0.0f) {
+            float rx = ((float)GetRandomValue(-1000, 1000) / 1000.0f) * total_spread;
+            float ry = ((float)GetRandomValue(-1000, 1000) / 1000.0f) * total_spread;
             dir.x += rx; dir.y += ry;
             dir = Vector3Normalize(dir);
         }
@@ -102,18 +107,39 @@ static void do_hitscan(Game* g, OasEntity* shooter, const WeaponDef* w) {
             if (!e->active || e->type != ENT_PLAYER) continue;
             if (e->owner == shooter->owner) continue;
             if (e->flags & EF_DEAD) continue;
-            Vector3 center = Vector3Add(e->pos, (Vector3){0, OAS_EYE_HEIGHT - 0.25f, 0});
-            Vector3 oc = Vector3Subtract(origin, center);
-            float b = Vector3DotProduct(oc, dir);
-            float c = Vector3DotProduct(oc, oc) - 0.40f * 0.40f;
-            float disc = b*b - c;
-            if (disc < 0) continue;
-            float t = -b - sqrtf(disc);
-            if (t > 0 && t < best_t) { best_t = t; hit_slot = e->owner; }
+            /* Capsule approximation: two spheres covering full player height.
+             * Lower (r=0.45 at h=0.75) covers legs+waist; upper (r=0.40 at
+             * h=1.45) covers chest+head.  Previously one sphere at h=1.40
+             * left the legs completely unhittable. */
+            float hit_t = 1e9f;
+            static const struct { float cy; float r; } caps[2] = {
+                { 0.75f, 0.45f },
+                { 1.45f, 0.40f },
+            };
+            for (int s = 0; s < 2; s++) {
+                Vector3 center = Vector3Add(e->pos, (Vector3){0, caps[s].cy, 0});
+                Vector3 oc2 = Vector3Subtract(origin, center);
+                float b2 = Vector3DotProduct(oc2, dir);
+                float c2 = Vector3DotProduct(oc2, oc2) - caps[s].r * caps[s].r;
+                float disc2 = b2 * b2 - c2;
+                if (disc2 < 0) continue;
+                float t2 = -b2 - sqrtf(disc2);
+                if (t2 > 0 && t2 < hit_t) hit_t = t2;
+            }
+            if (hit_t < best_t) { best_t = hit_t; hit_slot = e->owner; }
         }
 
         /* Spawn tracer effect */
         Vector3 end = Vector3Add(origin, Vector3Scale(dir, best_t < 1e8f ? best_t : 50.0f));
+        /* Rail: offset beam start to gun muzzle so the beam is visible from
+         * first person (straight-ahead cylinder is a dot end-on from eye). */
+        Vector3 tracer_origin = origin;
+        if (shooter->weapon == 3) {
+            float cy = cosf(shooter->yaw), sy = sinf(shooter->yaw);
+            Vector3 gun_right = {cy, 0.0f, -sy};
+            tracer_origin = Vector3Add(tracer_origin, Vector3Scale(gun_right, 0.22f));
+            tracer_origin.y -= 0.10f;
+        }
         OasEntity* tracer = NULL;
         for (int k = 0; k < OAS_MAX_ENTITIES; k++) {
             if (!g->ents[k].active) {
@@ -123,9 +149,10 @@ static void do_hitscan(Game* g, OasEntity* shooter, const WeaponDef* w) {
                 tracer->id = id;
                 tracer->type = ENT_EFFECT;
                 tracer->active = 1;
-                tracer->pos = origin;
+                tracer->pos = tracer_origin;
                 tracer->vel = end;   /* abuse vel as end-point */
                 tracer->weapon = shooter->weapon;
+                tracer->owner = shooter->owner;  /* lets renderer skip own-fire rail beam */
                 tracer->lifetime = (shooter->weapon == 3) ? 0.5f : 0.1f; /* rail lingers */
                 tracer->team = 1;  /* effect kind: tracer */
                 if (k >= g->ent_count) g->ent_count = k + 1;
@@ -134,8 +161,27 @@ static void do_hitscan(Game* g, OasEntity* shooter, const WeaponDef* w) {
         }
         (void)tracer;
 
+        /* Impact puff at hit point — flesh (red) or wall (concrete) */
+        if (best_t < 150.0f) {
+            game_spawn_impact(g, end, hit_slot >= 0 ? 1 : 0);
+        }
+
         if (hit_slot >= 0) {
             game_damage_player(g, hit_slot, shooter->owner, w->damage, shooter->weapon);
+            /* Hitscan knockback — pushes target in shot direction */
+            OasEntity* victim = game_player_entity(g, hit_slot);
+            if (victim) {
+                float push_str = 0.0f;
+                switch (shooter->weapon) {
+                    case 0: push_str = 2.0f; break;   /* pistol */
+                    case 1: push_str = 0.9f; break;   /* shotgun per-pellet */
+                    case 3: push_str = 4.5f; break;   /* rail */
+                }
+                if (push_str > 0.0f) {
+                    victim->vel = Vector3Add(victim->vel, Vector3Scale(dir, push_str));
+                    victim->flags &= ~EF_ON_GROUND;
+                }
+            }
         }
     }
 }
@@ -153,7 +199,20 @@ void weapons_fire(Game* g, OasEntity* shooter, bool alt) {
     g_ws.last_fire_time[slot][shooter->weapon] = now;
     shooter->ammo[shooter->weapon] -= (uint16_t)w->ammo_per_shot;
     shooter->flags |= EF_JUST_FIRED;
-    shooter->fire_anim = 0.08f;
+    shooter->fire_anim = (shooter->weapon == 3) ? 0.14f : 0.08f;
+
+    /* Camera shake on fire — local player only */
+    if ((int)shooter->owner == g->local_player_slot) {
+        float fire_shake = 0.0f;
+        switch (shooter->weapon) {
+            case 0: fire_shake = 0.15f; break;  /* pistol */
+            case 1: fire_shake = 0.55f; break;  /* shotgun */
+            case 2: fire_shake = 0.60f; break;  /* rocket */
+            case 3: fire_shake = 0.30f; break;  /* rail */
+        }
+        g->cam_shake += fire_shake;
+        if (g->cam_shake > 1.5f) g->cam_shake = 1.5f;
+    }
 
     /* Sound: if this is the local player, play centered; otherwise spatial */
     SoundId fire_snd = SND_NONE;
@@ -278,6 +337,18 @@ void weapons_tick(Game* g, float dt) {
                     v->vel = Vector3Add(v->vel, Vector3Scale(push_dir, knockback));
                     /* Clear on-ground flag so next-tick physics does air control */
                     v->flags &= ~EF_ON_GROUND;
+                }
+            }
+            /* Camera shake from nearby explosion — falloff with distance */
+            OasEntity* local_ply = game_player_entity(g, g->local_player_slot);
+            if (local_ply) {
+                Vector3 lc = Vector3Add(local_ply->pos, (Vector3){0, OAS_EYE_HEIGHT - 0.25f, 0});
+                float dist = Vector3Distance(lc, next);
+                float shake_radius = radius * 3.0f;   /* shake felt beyond damage radius */
+                if (dist < shake_radius) {
+                    float shake = 0.9f * (1.0f - dist / shake_radius);
+                    g->cam_shake += shake;
+                    if (g->cam_shake > 1.5f) g->cam_shake = 1.5f;
                 }
             }
             /* Explosion effect */

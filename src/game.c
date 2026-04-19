@@ -86,6 +86,7 @@ void game_load_map(Game* g, const char* name) {
         }
     }
     map_spawn_entities(g->map, g);
+    bot_map_changed();   /* clear stale per-bot path state */
 
     /* Respawn all connected players at new map spawns */
     for (int slot = 0; slot < OAS_MAX_PLAYERS; slot++) {
@@ -170,7 +171,7 @@ void game_remove_player(Game* g, int slot) {
 OasEntity* game_find_spawn(Game* g, int team) {
     OasEntity* candidates[64];
     int n = 0;
-    /* First pass: team-matching spawns if we're on a team */
+    /* First pass: team-matching spawns */
     if (team == 1 || team == 2) {
         for (int i = 0; i < g->ent_count && n < 64; i++) {
             if (g->ents[i].active && g->ents[i].type == ENT_SPAWN &&
@@ -178,16 +179,36 @@ OasEntity* game_find_spawn(Game* g, int team) {
                 candidates[n++] = &g->ents[i];
             }
         }
-        if (n > 0) return candidates[GetRandomValue(0, n - 1)];
     }
     /* Fallback: any spawn */
-    for (int i = 0; i < g->ent_count && n < 64; i++) {
-        if (g->ents[i].active && g->ents[i].type == ENT_SPAWN) {
-            candidates[n++] = &g->ents[i];
+    if (n == 0) {
+        for (int i = 0; i < g->ent_count && n < 64; i++) {
+            if (g->ents[i].active && g->ents[i].type == ENT_SPAWN) {
+                candidates[n++] = &g->ents[i];
+            }
         }
     }
     if (n == 0) return NULL;
-    return candidates[GetRandomValue(0, n - 1)];
+
+    /* Pick the candidate farthest from all living players so respawning
+     * players don't pop back into the middle of a fight. */
+    OasEntity* best = candidates[0];
+    float best_min_dist = -1.0f;
+    for (int c = 0; c < n; c++) {
+        float min_dist = 1e9f;
+        for (int i = 0; i < g->ent_count; i++) {
+            OasEntity* e = &g->ents[i];
+            if (!e->active || e->type != ENT_PLAYER) continue;
+            if (e->flags & EF_DEAD) continue;
+            float d = Vector3Distance(candidates[c]->pos, e->pos);
+            if (d < min_dist) min_dist = d;
+        }
+        if (min_dist > best_min_dist) {
+            best_min_dist = min_dist;
+            best = candidates[c];
+        }
+    }
+    return best;
 }
 
 void game_respawn_player(Game* g, int slot) {
@@ -205,10 +226,13 @@ void game_respawn_player(Game* g, int slot) {
     e->vel = (Vector3){0, 0, 0};
     e->pitch = 0;
     e->health = 100;
-    e->flags &= ~(EF_DEAD | EF_CROUCHING);
-    e->flags |= EF_ON_GROUND;   /* start grounded so friction works immediately */
+    e->flags &= ~(EF_DEAD | EF_CROUCHING | EF_AIR_JUMPED);
+    e->flags |= EF_ON_GROUND;
     e->respawn_timer = 0;
-    e->spawn_protect = 3.0f;    /* 3 seconds of invulnerability, breaks on action */
+    e->spawn_protect = 3.0f;
+
+    /* Spawn flash — expanding ring + brief beam so bystanders see the respawn */
+    game_spawn_effect(g, e->pos, 0.55f, 5);
 
     if (g->mode == OAS_MODE_ARENA) {
         e->ammo[0] = 999;
@@ -259,11 +283,22 @@ void game_damage_player(Game* g, int victim, int attacker, int dmg, int weapon) 
     /* Feedback flashes (only applies if victim/attacker is the local player) */
     if (victim == g->local_player_slot) {
         g->pain_flash = 0.3f;
+        float pain_shake = oas_clampf((float)dmg / 50.0f * 0.7f, 0.1f, 0.9f);
+        g->cam_shake += pain_shake;
+        if (g->cam_shake > 1.5f) g->cam_shake = 1.5f;
         snd_play(SND_PAIN);
     }
     if (attacker == g->local_player_slot && victim != attacker) {
         g->hit_flash = 0.15f;
         snd_play(SND_HIT);
+        /* Floating damage number at victim's position */
+        if (g->dmg_number_count < 16) {
+            DmgNumber* dn = &g->dmg_numbers[g->dmg_number_count++];
+            dn->pos   = ve->pos;
+            dn->pos.y += 1.8f;
+            dn->value = dmg + absorbed;
+            dn->timer = 1.2f;
+        }
     }
 
     if (ve->health <= 0) {
@@ -279,6 +314,12 @@ void game_damage_player(Game* g, int victim, int attacker, int dmg, int weapon) 
             if (team_mode) {
                 uint8_t t = g->player_teams[attacker];
                 if (t == 1 || t == 2) g->team_score[t]++;
+            }
+            /* Kill confirm + streak for local player */
+            if (attacker == g->local_player_slot) {
+                g->kill_confirm_timer = 0.6f;
+                g->kill_streak_timer  = 4.0f;
+                g->kill_streak_count++;
             }
         } else {
             g->score[victim]--;
@@ -413,9 +454,9 @@ void game_damage_player(Game* g, int victim, int attacker, int dmg, int weapon) 
             }
         }
 
-        /* Respawn: Arena = 1.5s delay, Tactical = round end only */
+        /* Respawn: 3s delay gives a clear death pause, Tactical = round end only */
         if (g->mode != OAS_MODE_TACTICAL) {
-            ve->respawn_timer = 1.5f;
+            ve->respawn_timer = 3.0f;
         }
     }
 }
@@ -428,16 +469,24 @@ void game_spawn_effect(Game* g, Vector3 pos, float lifetime, int kind) {
     e->team = (uint8_t)kind;
 }
 
+void game_spawn_impact(Game* g, Vector3 pos, int hit_flesh) {
+    OasEntity* e = alloc_entity(g, ENT_EFFECT);
+    if (!e) return;
+    e->pos = pos;
+    e->lifetime = 0.12f;
+    e->team = 4;            /* kind: hitscan impact puff */
+    e->weapon = (uint8_t)hit_flesh;   /* 0 = wall/concrete, 1 = flesh */
+}
+
 void game_apply_cmd(Game* g, int slot, const OasCmd* cmd) {
     OasEntity* e = game_player_entity(g, slot);
     if (!e) return;
     if (e->flags & EF_DEAD) return;
 
-    /* Spawn protection breaks on deliberate movement or firing */
+    /* Spawn protection breaks on firing — not movement, so bots (who always
+     * move) aren't instantly stripped of protection the tick they respawn. */
     if (e->spawn_protect > 0.0f) {
-        bool moving = (cmd->forward != 0 || cmd->strafe != 0);
-        bool acting = (cmd->buttons & (CMD_FIRE | CMD_ALT_FIRE | CMD_JUMP)) != 0;
-        if (moving || acting) {
+        if (cmd->buttons & (CMD_FIRE | CMD_ALT_FIRE)) {
             e->spawn_protect = 0.0f;
         }
     }
@@ -452,6 +501,7 @@ void game_apply_cmd(Game* g, int slot, const OasCmd* cmd) {
             if ((int)e->owner == g->local_player_slot && e->weapon != (uint8_t)want) {
                 g_last_weapon = e->weapon;
                 g_curr_weapon = (uint8_t)want;
+                snd_play(SND_WEAPON_SWITCH);
             }
             e->weapon = (uint8_t)want;
         }
@@ -639,7 +689,27 @@ void game_tick(Game* g) {
     /* Decay UI feedback */
     if (g->hit_flash > 0)  g->hit_flash  -= OAS_TICK_DT;
     if (g->pain_flash > 0) g->pain_flash -= OAS_TICK_DT;
+    if (g->cam_shake > 0) {
+        g->cam_shake -= OAS_TICK_DT * 8.0f;
+        if (g->cam_shake < 0.0f) g->cam_shake = 0.0f;
+    }
     if (g->ctf_announce_timer > 0) g->ctf_announce_timer -= OAS_TICK_DT;
+    if (g->kill_confirm_timer > 0) g->kill_confirm_timer -= OAS_TICK_DT;
+    if (g->kill_streak_timer  > 0) {
+        g->kill_streak_timer -= OAS_TICK_DT;
+        if (g->kill_streak_timer <= 0) g->kill_streak_count = 0;
+    }
+    /* Float damage numbers upward and expire them */
+    {
+        int w = 0;
+        for (int i = 0; i < g->dmg_number_count; i++) {
+            g->dmg_numbers[i].timer -= OAS_TICK_DT;
+            g->dmg_numbers[i].pos.y += OAS_TICK_DT * 1.5f;
+            if (g->dmg_numbers[i].timer > 0)
+                g->dmg_numbers[w++] = g->dmg_numbers[i];
+        }
+        g->dmg_number_count = w;
+    }
     game_chat_tick(g, OAS_TICK_DT);
 
     /* CTF: update flag positions and return timers */
@@ -743,8 +813,8 @@ void game_tick(Game* g) {
 
 /* Map rotation tables per gamemode. Keep these in sync with the maps that
  * exist in assets/maps/. If a mode has only one map, it just replays it. */
-static const char* MAP_ROT_FFA[] = { "dm_tower", "dm_arena", "dm_vertigo", NULL };
-static const char* MAP_ROT_TDM[] = { "dm_tower", "dm_arena", "dm_vertigo", NULL };
+static const char* MAP_ROT_FFA[] = { "dm_highrise", "dm_tower", "dm_arena", "dm_vertigo", NULL };
+static const char* MAP_ROT_TDM[] = { "dm_highrise", "dm_tower", "dm_arena", "dm_vertigo", NULL };
 static const char* MAP_ROT_CTF[] = { "ctf_twin", NULL };
 
 /* How many matches on a given map before rotating. With 2 matches per map,

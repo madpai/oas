@@ -44,7 +44,6 @@ void player_move(Game* g, OasEntity* e, const OasCmd* cmd, float dt) {
     if ((int)e->owner == g->local_player_slot && console_noclip_mode()) {
         Vector3 wishdir = wishdir_from_cmd(cmd);
         float speed = 12.0f;
-        /* In noclip, jump = up, crouch = down */
         float vy = 0.0f;
         if (cmd->buttons & CMD_JUMP)   vy += speed;
         if (cmd->buttons & CMD_CROUCH) vy -= speed;
@@ -56,45 +55,89 @@ void player_move(Game* g, OasEntity* e, const OasCmd* cmd, float dt) {
         return;
     }
 
-    bool on_ground = (e->flags & EF_ON_GROUND) != 0;
+    /* Edge detection only for double jump — ground jump fires while held so
+     * the player can hold Space and bounce continuously on landing. */
+    static uint16_t s_prev_buttons[OAS_MAX_PLAYERS] = {0};
+    int pslot = ((int)e->owner < OAS_MAX_PLAYERS) ? (int)e->owner : 0;
+    bool jump_held    = (cmd->buttons & CMD_JUMP) != 0;
+    bool jump_pressed = jump_held && !(s_prev_buttons[pslot] & CMD_JUMP);
+    s_prev_buttons[pslot] = cmd->buttons;
+
+    bool on_ground    = (e->flags & EF_ON_GROUND) != 0;
     bool was_on_ground = on_ground;
-    Vector3 wishdir = wishdir_from_cmd(cmd);
+    Vector3 wishdir   = wishdir_from_cmd(cmd);
 
     if (cmd->buttons & CMD_CROUCH) e->flags |=  EF_CROUCHING;
     else                           e->flags &= ~EF_CROUCHING;
 
-    bool jumped_this_tick = false;
+    bool jumped_this_tick  = false;
+    bool double_jumped     = false;
+
     if (on_ground) {
         friction(&e->vel, dt);
-        accelerate(&e->vel, wishdir, OAS_MAX_GROUND_SPEED,
-                   OAS_GROUND_ACCEL, dt);
-        if (cmd->buttons & CMD_JUMP) {
+        float ground_speed = (e->flags & EF_CROUCHING) ? OAS_MAX_GROUND_SPEED * 0.55f
+                                                        : OAS_MAX_GROUND_SPEED;
+        accelerate(&e->vel, wishdir, ground_speed, OAS_GROUND_ACCEL, dt);
+        if (jump_held) {
             e->vel.y = OAS_JUMP_VELOCITY;
-            e->flags &= ~EF_ON_GROUND;
+            e->flags &= ~(EF_ON_GROUND | EF_AIR_JUMPED);
             on_ground = false;
             jumped_this_tick = true;
         }
     } else {
         accelerate(&e->vel, wishdir, OAS_MAX_AIR_SPEED, OAS_AIR_ACCEL, dt);
+        /* Double jump — one extra jump per airborne phase */
+        if (jump_pressed && !(e->flags & EF_AIR_JUMPED)) {
+            e->vel.y = OAS_JUMP_VELOCITY * 0.82f;
+            e->flags |= EF_AIR_JUMPED;
+            jumped_this_tick = true;
+            double_jumped    = true;
+        }
         e->vel.y -= OAS_GRAVITY * dt;
     }
 
-    Vector3 newpos = Vector3Add(e->pos, Vector3Scale(e->vel, dt));
-    float height = (e->flags & EF_CROUCHING) ? OAS_CROUCH_HEIGHT : OAS_PLAYER_HEIGHT;
+    Vector3 newpos  = Vector3Add(e->pos, Vector3Scale(e->vel, dt));
+    float height    = (e->flags & EF_CROUCHING) ? OAS_CROUCH_HEIGHT : OAS_PLAYER_HEIGHT;
     Vector3 resolved = map_resolve_move(g->map, e->pos, newpos,
                                         OAS_PLAYER_RADIUS, height,
                                         &e->vel, &e->flags);
     e->pos = resolved;
 
-    /* Jump/land sounds — only for the local player (don't spam on every bot) */
+    /* Landing clears the air-jump token */
+    if (e->flags & EF_ON_GROUND) e->flags &= ~EF_AIR_JUMPED;
+
+    /* Double jump burst visual — small outward ring at feet */
+    if (double_jumped) {
+        Vector3 burst = e->pos;
+        burst.y += 0.15f;
+        game_spawn_effect(g, burst, 0.18f, 6);
+    }
+
+    /* Sounds — only for the local player to avoid spamming spatial audio */
     if ((int)e->owner == g->local_player_slot) {
         if (jumped_this_tick) {
-            snd_play(SND_JUMP);
+            snd_play(double_jumped ? SND_DOUBLE_JUMP : SND_JUMP);
         }
-        /* Landed: was airborne, now grounded. Avoid retriggering at spawn. */
         bool now_on_ground = (e->flags & EF_ON_GROUND) != 0;
         if (!was_on_ground && now_on_ground && !jumped_this_tick) {
             snd_play(SND_LAND);
+        }
+
+        /* Footstep — trigger while running on the ground above a speed threshold.
+         * Interval shortens with speed so steps feel proportional to gait. */
+        static float s_step_timer[OAS_MAX_PLAYERS] = {0};
+        if (now_on_ground) {
+            float hspeed = sqrtf(e->vel.x * e->vel.x + e->vel.z * e->vel.z);
+            if (hspeed > 0.8f) {
+                s_step_timer[pslot] -= dt;
+                if (s_step_timer[pslot] <= 0.0f) {
+                    snd_play(SND_FOOTSTEP);
+                    float interval = (e->flags & EF_CROUCHING) ? 0.55f : 0.38f - hspeed * 0.012f;
+                    s_step_timer[pslot] = interval < 0.20f ? 0.20f : interval;
+                }
+            } else {
+                s_step_timer[pslot] = 0.0f;
+            }
         }
     }
 }

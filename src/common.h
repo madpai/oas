@@ -13,7 +13,7 @@
 #include "raymath.h"
 
 /* Versioning */
-#define OAS_VERSION "0.6.5"
+#define OAS_VERSION "0.7.0"
 #define OAS_PROTOCOL_VERSION 1
 
 /* Simulation */
@@ -35,7 +35,7 @@
 #define OAS_GROUND_ACCEL     80.0f
 #define OAS_AIR_ACCEL        15.0f
 #define OAS_GROUND_FRICTION  6.0f
-#define OAS_MAX_GROUND_SPEED 7.5f
+#define OAS_MAX_GROUND_SPEED 6.0f
 #define OAS_MAX_AIR_SPEED    1.2f
 #define OAS_STOP_SPEED       2.0f
 
@@ -83,6 +83,7 @@ typedef enum {
 #define EF_JUST_FIRED  (1u << 3)
 #define EF_DEAD        (1u << 4)
 #define EF_PICKED_UP   (1u << 5)
+#define EF_AIR_JUMPED  (1u << 9)  /* double jump has been used this airborne phase */
 
 typedef struct {
     uint16_t id;

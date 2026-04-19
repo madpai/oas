@@ -5,6 +5,12 @@
 
 typedef struct Map Map;
 
+typedef struct {
+    Vector3 pos;
+    int     value;
+    float   timer;
+} DmgNumber;
+
 typedef struct KillLogEntry {
     char attacker[32];
     char victim[32];
@@ -74,10 +80,20 @@ typedef struct Game {
     /* Hit feedback */
     float       hit_flash;   /* >0 for a few frames after dealing damage */
     float       pain_flash;  /* >0 for a few frames after taking damage */
+    float       cam_shake;   /* unified shake magnitude, decays to 0 each tick */
 
     /* Death info for the local player — drives the respawn screen */
     int         last_killer_slot;   /* -1 if none / suicide */
     int         last_killer_weapon; /* weapon slot used in the killing blow */
+
+    /* Kill confirmation + streak */
+    float       kill_confirm_timer;  /* >0 while showing frag label */
+    int         kill_streak_count;   /* frags since last streak reset */
+    float       kill_streak_timer;   /* resets streak after inactivity */
+
+    /* Floating damage numbers (local player as attacker) */
+    DmgNumber   dmg_numbers[16];
+    int         dmg_number_count;
 } Game;
 
 void   game_init           (Game* g, OasGamemode mode);
@@ -101,5 +117,6 @@ OasEntity* game_player_entity(Game* g, int slot);
 void   game_respawn_player (Game* g, int slot);
 void   game_damage_player  (Game* g, int victim, int attacker, int dmg, int weapon);
 void   game_spawn_effect   (Game* g, Vector3 pos, float lifetime, int kind);
+void   game_spawn_impact   (Game* g, Vector3 pos, int hit_flesh);
 
 #endif

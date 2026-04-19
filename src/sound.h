@@ -18,12 +18,17 @@ typedef enum {
     SND_PICKUP,
     SND_UI_CLICK,
     SND_UI_HOVER,
+    SND_DOUBLE_JUMP,
+    SND_FOOTSTEP,       /* boot-on-concrete thud */
+    SND_WEAPON_SWITCH,  /* mechanical click on weapon change */
     SND_COUNT
 } SoundId;
 
 void snd_init(void);
 void snd_shutdown(void);
-void snd_tick(void);            /* call every frame (for music streaming) */
+void snd_tick(void);            /* call every frame — drives music streaming */
+void snd_music_start(void);
+void snd_music_stop(void);
 
 /* 2D sound — plays at full volume, centered. Use for first-person actions
  * (your own gun, your own pain sound, UI clicks). */

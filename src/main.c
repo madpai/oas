@@ -126,7 +126,7 @@ int main(int argc, char** argv) {
         printf("  port: %d\n", opts.port);
 
         Game g; game_init(&g, opts.mode);
-        game_load_map(&g, opts.has_map ? opts.start_map : "dm_tower");
+        game_load_map(&g, opts.has_map ? opts.start_map : "dm_highrise");
         for (int i = 0; i < opts.bots; i++) game_add_bot(&g);
 
         if (!net_server_start(&g, (uint16_t)opts.port)) {
@@ -179,6 +179,7 @@ int main(int argc, char** argv) {
 
     render_init();
     snd_init();
+    snd_music_start();
     menu_init();
 
     Game g; game_init(&g, opts.mode);
@@ -334,7 +335,7 @@ int main(int argc, char** argv) {
 
         /* ---- Render ---- */
         BeginDrawing();
-        ClearBackground(BLACK);
+        ClearBackground((Color){14, 16, 22, 255}); /* dark slate — sky void color */
 
         if (state == STATE_MENU) {
             set_cursor_mode(1);

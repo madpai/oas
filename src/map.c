@@ -8,8 +8,8 @@ Cell* map_cell_at(const Map* m, int x, int z) {
 }
 
 bool map_cell_solid(const Map* m, int x, int z) {
-    Cell* c = map_cell_at(m, x, z);
-    return c && (c->flags & 0x1);
+    if (!m || x < 0 || z < 0 || x >= m->w || z >= m->h) return true;
+    return (m->cells[z * m->w + x].flags & 0x1) != 0;
 }
 
 Map* map_load(const char* name) {
@@ -52,8 +52,18 @@ Map* map_load(const char* name) {
                     case '4': c->floor_h = 4.0f;  break;   /* upper floor */
                     /* Lowered floors — pits */
                     case '-': c->floor_h = -2.0f; break;   /* deep pit */
+                    /* Raised floor + tall ceiling — ledges in open-ceiling spaces */
+                    case 'a': c->floor_h = 1.0f; c->ceil_h = 6.0f; break;
+                    case 'b': c->floor_h = 2.0f; c->ceil_h = 6.0f; break;
                     /* Tall ceilings — vaulted spaces for rocket jumps */
                     case '*': c->ceil_h = 8.0f;  break;    /* atrium */
+                    /* Ramps — floor rises 1m across cell toward given edge.
+                     * flags bits 1-2: direction the ramp rises toward.
+                     * 'e'=+X  'w'=-X  's'=+Z  'n'=-Z */
+                    case 'e': c->flags |= 0x02; c->flags |= (0u << 2); break;
+                    case 'w': c->flags |= 0x02; c->flags |= (1u << 2); break;
+                    case 's': c->flags |= 0x02; c->flags |= (2u << 2); break;
+                    case 'n': c->flags |= 0x02; c->flags |= (3u << 2); break;
                     default: break;
                 }
             }
@@ -176,6 +186,19 @@ Vector3 map_resolve_move(const Map* m, Vector3 from, Vector3 to,
     Cell* c = map_cell_at(m, gx, gz);
     float floor = c ? c->floor_h : 0.0f;
     float ceil  = c ? c->ceil_h  : 4.0f;
+    /* Ramp: interpolate floor height across the cell */
+    if (c && (c->flags & 0x02)) {
+        float fx = pos.x - (float)gx * cs;
+        float fz = pos.z - (float)gz * cs;
+        float t = 0.0f;
+        switch ((c->flags >> 2) & 0x3) {
+            case 0: t = fx / cs; break;           /* rises toward +X */
+            case 1: t = 1.0f - fx / cs; break;    /* rises toward -X */
+            case 2: t = fz / cs; break;            /* rises toward +Z */
+            case 3: t = 1.0f - fz / cs; break;    /* rises toward -Z */
+        }
+        floor += t;
+    }
     if (pos.y <= floor) {
         pos.y = floor;
         if (vel->y < 0) vel->y = 0;
@@ -189,6 +212,87 @@ Vector3 map_resolve_move(const Map* m, Vector3 from, Vector3 to,
     }
 
     return pos;
+}
+
+#define NAV_MAX_DIM   128
+#define NAV_MAX_CELLS (NAV_MAX_DIM * NAV_MAX_DIM)
+
+static uint8_t nav_visited[NAV_MAX_CELLS];
+static int     nav_parent [NAV_MAX_CELLS];
+static int     nav_queue  [NAV_MAX_CELLS];
+
+int map_find_path(const Map* m, Vector3 from, Vector3 to,
+                  Vector3* out_path, int max_wp) {
+    if (!m || !out_path || max_wp <= 0) return 0;
+
+    int W = (m->w < NAV_MAX_DIM) ? m->w : NAV_MAX_DIM;
+    int H = (m->h < NAV_MAX_DIM) ? m->h : NAV_MAX_DIM;
+    float cs = m->cell_size;
+    int total = W * H;
+
+    int sx = (int)(from.x / cs), sz = (int)(from.z / cs);
+    int ex = (int)(to.x   / cs), ez = (int)(to.z   / cs);
+    sx = (sx < 0) ? 0 : (sx >= W ? W-1 : sx);
+    sz = (sz < 0) ? 0 : (sz >= H ? H-1 : sz);
+    ex = (ex < 0) ? 0 : (ex >= W ? W-1 : ex);
+    ez = (ez < 0) ? 0 : (ez >= H ? H-1 : ez);
+
+    if (map_cell_solid(m, sx, sz) || map_cell_solid(m, ex, ez)) return 0;
+    if (sx == ex && sz == ez) { out_path[0] = to; return 1; }
+
+    memset(nav_visited, 0, (size_t)total);
+    memset(nav_parent, -1, (size_t)total * sizeof(int));
+
+    int head = 0, tail = 0;
+    int start = sz * W + sx;
+    int goal  = ez * W + ex;
+
+    nav_visited[start] = 1;
+    nav_queue[tail++] = start;
+
+    static const int dx4[] = { 1, -1,  0,  0 };
+    static const int dz4[] = { 0,  0,  1, -1 };
+
+    while (head < tail) {
+        int cur = nav_queue[head++];
+        if (cur == goal) break;
+        int cx = cur % W, cz = cur / W;
+        for (int d = 0; d < 4; d++) {
+            int nx = cx + dx4[d], nz = cz + dz4[d];
+            if (nx < 0 || nx >= W || nz < 0 || nz >= H) continue;
+            if (map_cell_solid(m, nx, nz)) continue;
+            int ni = nz * W + nx;
+            if (nav_visited[ni]) continue;
+            nav_visited[ni] = 1;
+            nav_parent[ni] = cur;
+            if (tail < NAV_MAX_CELLS) nav_queue[tail++] = ni;
+        }
+    }
+
+    if (!nav_visited[goal]) return 0;
+
+    /* Backtrack goal→start (exclusive), reusing nav_queue as scratch */
+    int path_len = 0;
+    int cur = goal;
+    while (cur != start && path_len < NAV_MAX_CELLS) {
+        nav_queue[path_len++] = cur;
+        int p = nav_parent[cur];
+        if (p < 0) break;
+        cur = p;
+    }
+
+    /* Emit waypoints in forward order (nav_queue is reversed) */
+    int wp = 0;
+    for (int i = path_len - 1; i >= 0 && wp < max_wp; i--) {
+        int cell = nav_queue[i];
+        int cx = cell % W, cz = cell / W;
+        out_path[wp++] = (Vector3){
+            (cx + 0.5f) * cs,
+            from.y,
+            (cz + 0.5f) * cs
+        };
+    }
+    return wp;
 }
 
 float map_trace(const Map* m, Vector3 origin, Vector3 dir, float maxdist) {

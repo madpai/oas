@@ -22,8 +22,8 @@ static const char* MODE_NAMES[OAS_MODE_COUNT] = {
     "Tactical",
     "Sandbox"
 };
-static const char* MAP_NAMES[] = { "dm_tower", "dm_arena", "dm_vertigo", "ctf_twin", "sandbox_flat" };
-#define MAP_COUNT 5
+static const char* MAP_NAMES[] = { "dm_highrise", "dm_tower", "dm_arena", "dm_vertigo", "ctf_twin", "sandbox_flat" };
+#define MAP_COUNT 6
 
 static int pause_selected;
 

@@ -40,5 +40,9 @@ Vector3 map_resolve_move(const Map* m, Vector3 from, Vector3 to,
 float  map_trace(const Map* m, Vector3 origin, Vector3 dir, float maxdist);
 bool   map_cell_solid(const Map* m, int x, int z);
 Cell*  map_cell_at(const Map* m, int x, int z);
+/* BFS grid pathfinding. Fills out_path with world-space cell-centre waypoints.
+ * Returns waypoint count (0 = unreachable, 1 = straight-line fallback). */
+int    map_find_path(const Map* m, Vector3 from, Vector3 to,
+                     Vector3* out_path, int max_wp);
 
 #endif

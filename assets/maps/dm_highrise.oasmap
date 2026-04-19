@@ -1,0 +1,63 @@
+# OpenArena Sandbox — dm_highrise
+# Large industrial arena. 8m ceiling throughout the interior for double jumping
+# and bunny hopping. Elevated walkways on east/west accessed via smooth ramps —
+# no snapping steps anywhere.
+size 28 28
+cellsize 2.0
+
+grid
+############################
+#..........................#
+#..........................#
+#...ss................ss...#
+#..eaaw**************eaaw..#
+#..eaaw**************eaaw..#
+#..eaaw**************eaaw..#
+#..eaaw**************eaaw..#
+#..eaaw**************eaaw..#
+#..eaaw**************eaaw..#
+#..eaaw**************eaaw..#
+#..eaaw****#****#****eaaw..#
+#..eaaw**************eaaw..#
+#..eaaw**************eaaw..#
+#..eaaw**************eaaw..#
+#..eaaw**************eaaw..#
+#..eaaw****#****#****eaaw..#
+#..eaaw**************eaaw..#
+#..eaaw**************eaaw..#
+#..eaaw**************eaaw..#
+#..eaaw**************eaaw..#
+#..eaaw**************eaaw..#
+#..eaaw**************eaaw..#
+#..eaaw**************eaaw..#
+#...nn................nn...#
+#..........................#
+#..........................#
+############################
+
+# Player spawns — outer corridors and center atrium (all floor=0)
+spawn player  7  5  0.00 0 0
+spawn player 49  5  3.14 0 0
+spawn player  7 51  0.00 0 0
+spawn player 49 51  3.14 0 0
+spawn player 27 21  0.00 0 0
+spawn player 29 35  3.14 0 0
+spawn player 19 27  1.57 0 0
+spawn player 37 27 -1.57 0 0
+spawn player 29  5  0.00 0 0
+
+# Pickups (all placed on floor=0 cells — outer corridors and center atrium)
+# Mega armor — dead center
+spawn pickup 27 27 0.0 0 1
+# Health — east/west outer corridors
+spawn pickup  5 27 0.0 0 2
+spawn pickup 51 27 0.0 0 2
+# Rockets — inside atrium near cover pillars
+spawn pickup 17 23 0.0 0 3
+spawn pickup 39 33 0.0 0 3
+# Rails — north/south outer corridors
+spawn pickup 27  5 0.0 0 4
+spawn pickup 27 51 0.0 0 4
+# Shells — approach lanes
+spawn pickup  5  7 0.0 0 5
+spawn pickup 51 49 0.0 0 5

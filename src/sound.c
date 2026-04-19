@@ -13,9 +13,14 @@
 #include "log.h"
 #include "settings.h"
 
-static Sound g_sounds[SND_COUNT];
-static bool  g_loaded[SND_COUNT];
-static float g_master_volume = 0.8f;
+static Sound  g_sounds[SND_COUNT];
+static bool   g_loaded[SND_COUNT];
+static float  g_master_volume = 0.8f;
+
+static Music  g_music;
+static bool   g_music_loaded  = false;
+static bool   g_music_playing = false;
+static const char* MUSIC_PATH = "assets/sounds/ambient.wav";
 
 /* File paths — these are what modders override. */
 static const char* SND_PATHS[SND_COUNT] = {
@@ -33,6 +38,9 @@ static const char* SND_PATHS[SND_COUNT] = {
     [SND_PICKUP]         = "assets/sounds/pickup.wav",
     [SND_UI_CLICK]       = "assets/sounds/ui_click.wav",
     [SND_UI_HOVER]       = "assets/sounds/ui_hover.wav",
+    [SND_DOUBLE_JUMP]    = "assets/sounds/double_jump.wav",
+    [SND_FOOTSTEP]       = "assets/sounds/footstep.wav",
+    [SND_WEAPON_SWITCH]  = "assets/sounds/weapon_switch.wav",
 };
 
 /* ============================================================
@@ -400,6 +408,144 @@ static Wave synth_pickup(void) {
     return w;
 }
 
+/* ----- Double jump: lighter up-chirp with a short whoosh tail ----- */
+static Wave synth_double_jump(void) {
+    int n = (int)(SR * 0.13f);
+    float* buf = RL_CALLOC(n, sizeof(float));
+    float phase = 0;
+    Envelope env = { 0.001f, 0.025f, 0.4f, 0.08f };
+    float lp = 0;
+    for (int i = 0; i < n; i++) {
+        float t = (float)i / SR;
+        /* Higher start pitch, faster sweep — sounds "bouncier" than a ground jump */
+        float pitch = 620.0f + 500.0f * (t / 0.13f);
+        phase += pitch / SR;
+        float sq = (phase - (int)phase) < 0.5f ? 1.0f : -1.0f;
+        /* Soft whoosh beneath the tone */
+        float noise = (rnd01() - 0.5f) * 2.0f;
+        lp = lp * 0.7f + noise * 0.3f;
+        buf[i] = (sq * 0.30f + lp * 0.12f) * env_at(env, t, 0.13f);
+    }
+    Wave w = wave_from_samples(buf, n);
+    RL_FREE(buf);
+    return w;
+}
+
+/* ----- Footstep: boot-on-concrete thud, ~90ms ----- */
+static Wave synth_footstep(void) {
+    int n = (int)(SR * 0.09f);
+    float* buf = RL_CALLOC(n, sizeof(float));
+    Envelope env = { 0.0005f, 0.018f, 0.0f, 0.07f };
+    float lp_lo = 0, lp_mid = 0;
+    for (int i = 0; i < n; i++) {
+        float t = (float)i / SR;
+        float noise = (rnd01() - 0.5f) * 2.0f;
+        /* Low-pass for thud body (~80 Hz) */
+        lp_lo  = lp_lo  * 0.965f + noise * 0.035f;
+        /* Mid crunch layer (~300 Hz) */
+        lp_mid = lp_mid * 0.88f  + noise * 0.12f;
+        float e = env_at(env, t, 0.09f);
+        buf[i] = (lp_lo * 0.75f + lp_mid * 0.25f) * e;
+    }
+    /* Soft clip */
+    for (int i = 0; i < n; i++) {
+        float v = buf[i] * 2.2f;
+        buf[i] = v / (1.0f + fabsf(v));
+    }
+    Wave w = wave_from_samples(buf, n);
+    RL_FREE(buf);
+    return w;
+}
+
+/* ----- Weapon switch: sharp mechanical click, ~40ms ----- */
+static Wave synth_weapon_switch(void) {
+    int n = (int)(SR * 0.04f);
+    float* buf = RL_CALLOC(n, sizeof(float));
+    Envelope env = { 0.0003f, 0.005f, 0.0f, 0.034f };
+    float lp = 0;
+    for (int i = 0; i < n; i++) {
+        float t = (float)i / SR;
+        float noise = (rnd01() - 0.5f) * 2.0f;
+        /* Bright high-freq click — minimal low-pass */
+        lp = lp * 0.45f + noise * 0.55f;
+        buf[i] = lp * 0.9f * env_at(env, t, 0.04f);
+    }
+    Wave w = wave_from_samples(buf, n);
+    RL_FREE(buf);
+    return w;
+}
+
+/* ----- Ambient music: dark industrial drone loop (~8 seconds) ----- */
+static Wave synth_ambient_music(void) {
+    int n = SR * 8;
+    float* buf = RL_CALLOC(n, sizeof(float));
+
+    /* Layer 1: Sub-bass drone — A1 (55 Hz) with harmonics, slow tremolo */
+    float ph1 = 0, ph2 = 0, ph3 = 0;
+    for (int i = 0; i < n; i++) {
+        float t = (float)i / SR;
+        float tremolo = 0.72f + 0.28f * sinf(t * 0.31f * 6.2831853f);
+        ph1 += 55.0f / SR;
+        ph2 += 110.0f / SR;
+        ph3 += 165.0f / SR;
+        buf[i] += (sinf(ph1 * 6.2831853f) * 0.50f
+                 + sinf(ph2 * 6.2831853f) * 0.22f
+                 + sinf(ph3 * 6.2831853f) * 0.08f) * tremolo * 0.55f;
+    }
+
+    /* Layer 2: Mid pad — A minor chord (A3+C4+E4) through a sweeping low-pass */
+    float pad_ph[3] = {0, 0, 0};
+    static const float PAD_F[3] = { 220.0f, 261.63f, 329.63f };
+    float lp_pad = 0;
+    for (int i = 0; i < n; i++) {
+        float t = (float)i / SR;
+        float sweep = 0.015f + 0.10f * (0.5f + 0.5f * sinf(t * 0.17f * 6.2831853f));
+        float raw = 0;
+        for (int j = 0; j < 3; j++) {
+            pad_ph[j] += PAD_F[j] / SR;
+            raw += ((pad_ph[j] - (int)pad_ph[j]) * 2.0f - 1.0f) * 0.33f;
+        }
+        lp_pad = lp_pad * (1.0f - sweep) + raw * sweep;
+        buf[i] += lp_pad * 0.13f;
+    }
+
+    /* Layer 3: Rhythmic filtered-noise pulse at 120 BPM (2 beats/sec) */
+    float lp_kick = 0;
+    for (int i = 0; i < n; i++) {
+        float t = (float)i / SR;
+        float beat_phase = fmodf(t * 2.0f, 1.0f);
+        float env = expf(-beat_phase * 9.0f);
+        float noise = (rnd01() - 0.5f) * 2.0f;
+        lp_kick = lp_kick * 0.82f + noise * 0.18f;
+        buf[i] += lp_kick * env * 0.32f;
+    }
+
+    /* Layer 4: High-frequency air texture (very subtle) */
+    float lp_air = 0;
+    for (int i = 0; i < n; i++) {
+        float t = (float)i / SR;
+        float mod = 0.25f + 0.18f * sinf(t * 0.11f * 6.2831853f);
+        float noise = (rnd01() - 0.5f) * 2.0f;
+        lp_air = lp_air * 0.97f + noise * 0.03f;
+        buf[i] += (noise - lp_air) * mod * 0.035f;
+    }
+
+    /* Normalise and soft-clip */
+    float peak = 0.001f;
+    for (int i = 0; i < n; i++) if (fabsf(buf[i]) > peak) peak = fabsf(buf[i]);
+    float scale = 0.82f / peak;
+    for (int i = 0; i < n; i++) {
+        float s = buf[i] * scale;
+        if (s >  0.75f) s = 0.75f + tanhf((s - 0.75f) * 2.5f) * 0.18f;
+        if (s < -0.75f) s = -0.75f + tanhf((s + 0.75f) * 2.5f) * 0.18f;
+        buf[i] = s;
+    }
+
+    Wave w = wave_from_samples(buf, n);
+    RL_FREE(buf);
+    return w;
+}
+
 /* ----- UI click: soft tick ----- */
 static Wave synth_ui_click(void) {
     int n = (int)(SR * 0.04f);
@@ -453,6 +599,9 @@ static Wave synth_for(SoundId id) {
         case SND_PICKUP:         return synth_pickup();
         case SND_UI_CLICK:       return synth_ui_click();
         case SND_UI_HOVER:       return synth_ui_hover();
+        case SND_DOUBLE_JUMP:    return synth_double_jump();
+        case SND_FOOTSTEP:       return synth_footstep();
+        case SND_WEAPON_SWITCH:  return synth_weapon_switch();
         default:                 return (Wave){0};
     }
 }
@@ -489,9 +638,29 @@ void snd_init(void) {
         }
     }
     snd_set_master_volume((float)g_settings.master_volume / 100.0f);
+
+    /* Ambient music — generate if missing, then load as streaming Music */
+    if (!FileExists(MUSIC_PATH)) {
+        Wave mw = synth_ambient_music();
+        if (mw.frameCount > 0) {
+            ExportWave(mw, MUSIC_PATH);
+            UnloadWave(mw);
+        }
+    }
+    if (FileExists(MUSIC_PATH)) {
+        g_music = LoadMusicStream(MUSIC_PATH);
+        if (g_music.stream.buffer != NULL) {
+            g_music.looping = true;
+            SetMusicVolume(g_music, 0.35f);  /* quieter than SFX */
+            g_music_loaded = true;
+            LOG_I("[sound] ambient music ready (%s)", MUSIC_PATH);
+        }
+    }
 }
 
 void snd_shutdown(void) {
+    if (g_music_loaded) { StopMusicStream(g_music); UnloadMusicStream(g_music); }
+    g_music_loaded = g_music_playing = false;
     for (int i = 0; i < SND_COUNT; i++) {
         if (g_loaded[i]) UnloadSound(g_sounds[i]);
         g_loaded[i] = false;
@@ -499,7 +668,20 @@ void snd_shutdown(void) {
 }
 
 void snd_tick(void) {
-    /* Reserved for music streaming in a future update */
+    if (g_music_loaded && g_music_playing)
+        UpdateMusicStream(g_music);
+}
+
+void snd_music_start(void) {
+    if (!g_music_loaded || g_music_playing) return;
+    PlayMusicStream(g_music);
+    g_music_playing = true;
+}
+
+void snd_music_stop(void) {
+    if (!g_music_loaded || !g_music_playing) return;
+    StopMusicStream(g_music);
+    g_music_playing = false;
 }
 
 void snd_set_master_volume(float v) {
@@ -507,6 +689,7 @@ void snd_set_master_volume(float v) {
     if (v > 1) v = 1;
     g_master_volume = v;
     SetMasterVolume(v);
+    if (g_music_loaded) SetMusicVolume(g_music, 0.35f);
 }
 
 void snd_play(SoundId id) {
