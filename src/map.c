@@ -38,12 +38,12 @@ Map* map_load(const char* name) {
                 if (!c) continue;
                 char ch = line[x];
                 c->floor_h = 0.0f;
-                c->ceil_h  = 4.0f;
+                c->ceil_h  = 6.0f;   /* default: 6m — tall enough to not see over walls */
                 c->wall_tex = 1; c->floor_tex = 2; c->ceil_tex = 3;
                 switch (ch) {
                     case '#': c->flags |= 0x1; break;
                     case '.': break;
-                    case '^': c->ceil_h = 6.0f; break;
+                    case '^': c->ceil_h = 8.0f; break;   /* vaulted: 8m */
                     case '_': c->floor_h = -1.0f; break;
                     /* Raised floors — lets you build platforms and stairs */
                     case '1': c->floor_h = 1.0f;  break;   /* low platform */
@@ -53,10 +53,10 @@ Map* map_load(const char* name) {
                     /* Lowered floors — pits */
                     case '-': c->floor_h = -2.0f; break;   /* deep pit */
                     /* Raised floor + tall ceiling — ledges in open-ceiling spaces */
-                    case 'a': c->floor_h = 1.0f; c->ceil_h = 6.0f; break;
-                    case 'b': c->floor_h = 2.0f; c->ceil_h = 6.0f; break;
-                    /* Tall ceilings — vaulted spaces for rocket jumps */
-                    case '*': c->ceil_h = 8.0f;  break;    /* atrium */
+                    case 'a': c->floor_h = 1.0f; c->ceil_h = 8.0f; break;
+                    case 'b': c->floor_h = 2.0f; c->ceil_h = 8.0f; break;
+                    /* Atrium — extra-tall vaulted space */
+                    case '*': c->ceil_h = 10.0f; break;
                     /* Ramps — floor rises 1m across cell toward given edge.
                      * flags bits 1-2: direction the ramp rises toward.
                      * 'e'=+X  'w'=-X  's'=+Z  'n'=-Z */
@@ -96,7 +96,8 @@ Map* map_load(const char* name) {
             else continue;
             sp.pos = (Vector3){x, 0, z};
             sp.yaw = yaw;
-            sp.team = (uint8_t)team;
+            /* Flag team is encoded in the spawn type — don't overwrite it. */
+            if (sp.type != ENT_FLAG) sp.team = (uint8_t)team;
             sp.param = (uint8_t)param;
             if (m->spawn_count >= spawn_cap) {
                 spawn_cap *= 2;
@@ -185,7 +186,7 @@ Vector3 map_resolve_move(const Map* m, Vector3 from, Vector3 to,
     int gz = (int)(pos.z / cs);
     Cell* c = map_cell_at(m, gx, gz);
     float floor = c ? c->floor_h : 0.0f;
-    float ceil  = c ? c->ceil_h  : 4.0f;
+    float ceil  = c ? c->ceil_h  : 6.0f;
     /* Ramp: interpolate floor height across the cell */
     if (c && (c->flags & 0x02)) {
         float fx = pos.x - (float)gx * cs;

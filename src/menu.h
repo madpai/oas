@@ -22,7 +22,8 @@ typedef enum {
     MENU_ACTION_JOIN_SERVER,   /* join by IP */
     MENU_ACTION_OPEN_SETTINGS, /* from pause menu, go to settings screen */
     MENU_ACTION_QUIT,
-    MENU_ACTION_RETURN_TO_MENU
+    MENU_ACTION_RETURN_TO_MENU,
+    MENU_ACTION_OPEN_EDITOR
 } MenuAction;
 
 typedef struct MenuResult {
@@ -32,6 +33,9 @@ typedef struct MenuResult {
     char        host[128];
     int         port;
     int         bots;
+    int         bot_difficulty; /* 0=easy 1=medium 2=hard */
+    int         frag_limit;     /* 0 = use default */
+    char        script[128];    /* optional Lua script to load before match */
 } MenuResult;
 
 void menu_init(void);

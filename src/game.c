@@ -7,6 +7,7 @@
 #include "bot.h"
 #include "settings.h"
 #include "sound.h"
+#include "script.h"
 
 /* Tracked for Q quick-switch — updated whenever local player changes weapon */
 uint8_t g_last_weapon = 0;
@@ -45,6 +46,7 @@ void game_init(Game* g, OasGamemode mode) {
     g->mode = mode;
     g->local_player_slot = -1;
     g->last_killer_slot = -1;
+    g->snap_timer = 5.0f;
     g->frag_limit = (mode == OAS_MODE_CTF) ? 5 : 30;
     /* Default time limits per mode. 0 = unlimited. */
     switch (mode) {
@@ -92,6 +94,9 @@ void game_load_map(Game* g, const char* name) {
     for (int slot = 0; slot < OAS_MAX_PLAYERS; slot++) {
         if (g->player_connected[slot]) game_respawn_player(g, slot);
     }
+    script_on_map_load(g, name);
+    LOG_EVENT("map_load map=%s mode=%d", name, g->mode);
+    log_screenshot_request("map_load");
 }
 
 int game_add_player(Game* g, const char* name) {
@@ -130,15 +135,14 @@ int game_add_player(Game* g, const char* name) {
                 e->ammo[1] = 30;   /* shotgun */
                 e->ammo[2] = 8;    /* rockets */
                 e->ammo[3] = 5;    /* rails */
+                e->ammo[4] = 60;   /* machinegun */
                 e->weapon = 2;     /* start with rockets */
-            } else if (g->mode == OAS_MODE_TACTICAL) {
-                e->ammo[0] = 60;
-                e->weapon = 0;
             } else {
-                e->ammo[0] = 9999; e->ammo[1] = 9999; e->ammo[2] = 9999; e->ammo[3] = 9999;
+                e->ammo[0] = 9999; e->ammo[1] = 9999; e->ammo[2] = 9999; e->ammo[3] = 9999; e->ammo[4] = 9999;
                 e->weapon = 2;
             }
             game_respawn_player(g, slot);
+            script_on_player_connect(g, slot);
             return slot;
         }
     }
@@ -161,6 +165,7 @@ int game_add_bot(Game* g) {
 
 void game_remove_player(Game* g, int slot) {
     if (slot < 0 || slot >= OAS_MAX_PLAYERS) return;
+    script_on_player_disconnect(g, slot);
     g->player_connected[slot] = false;
     g->player_is_bot[slot] = false;
     g->player_names[slot][0] = 0;
@@ -233,13 +238,26 @@ void game_respawn_player(Game* g, int slot) {
 
     /* Spawn flash — expanding ring + brief beam so bystanders see the respawn */
     game_spawn_effect(g, e->pos, 0.55f, 5);
+    script_on_player_spawn(g, slot);
 
     if (g->mode == OAS_MODE_ARENA) {
         e->ammo[0] = 999;
         e->ammo[1] = 20;
         e->ammo[2] = 5;
         e->ammo[3] = 3;
+        e->ammo[4] = 40;
     }
+    /* Clear powerups on respawn */
+    g->quad_time[slot] = 0;
+    g->megahealth_decay[slot] = 0;
+}
+
+void game_announce(Game* g, const char* text, Color color, bool big) {
+    strncpy(g->announcer_text, text, sizeof(g->announcer_text) - 1);
+    g->announcer_text[sizeof(g->announcer_text) - 1] = '\0';
+    g->announcer_timer = 2.5f;
+    g->announcer_color = color;
+    snd_play(big ? SND_ANNOUNCER_BIG : SND_ANNOUNCER);
 }
 
 void game_damage_player(Game* g, int victim, int attacker, int dmg, int weapon) {
@@ -270,6 +288,14 @@ void game_damage_player(Game* g, int victim, int attacker, int dmg, int weapon) 
         }
     }
 
+    /* Script hook — may modify damage (e.g. custom gamemode damage rules) */
+    dmg = script_on_damage(g, victim, attacker, dmg, weapon);
+
+    /* Quad Damage multiplier — attacker's active powerup */
+    if (attacker >= 0 && attacker < OAS_MAX_PLAYERS && g->quad_time[attacker] > 0.0f) {
+        dmg *= 4;
+    }
+
     /* Armor absorbs 2/3 of damage */
     int absorbed = 0;
     if (ve->armor > 0) {
@@ -279,6 +305,20 @@ void game_damage_player(Game* g, int victim, int attacker, int dmg, int weapon) 
         dmg -= absorbed;
     }
     ve->health -= (int16_t)dmg;
+
+    /* Directional damage indicator — store where shot came FROM */
+    if (victim == g->local_player_slot && attacker != victim && attacker >= 0) {
+        OasEntity* ae = game_player_entity(g, attacker);
+        if (ae) {
+            float dx = ae->pos.x - ve->pos.x;
+            float dz = ae->pos.z - ve->pos.z;
+            float len = sqrtf(dx * dx + dz * dz);
+            if (len > 0.1f) {
+                g->last_hit_dir = (Vector2){ dx / len, dz / len };
+                g->last_hit_timer = 0.8f;
+            }
+        }
+    }
 
     /* Feedback flashes (only applies if victim/attacker is the local player) */
     if (victim == g->local_player_slot) {
@@ -304,10 +344,23 @@ void game_damage_player(Game* g, int victim, int attacker, int dmg, int weapon) 
     if (ve->health <= 0) {
         ve->flags |= EF_DEAD;
         g->deaths[victim]++;
+        script_on_player_death(g, victim, attacker, weapon);
+
+        const char* wname = "unknown";
+        const WeaponDef* wd = weapons_get(g, weapon);
+        if (wd) wname = wd->name;
+
         /* Record killer info if the local player was killed */
         if (victim == g->local_player_slot) {
             g->last_killer_slot   = (attacker != victim) ? attacker : -1;
             g->last_killer_weapon = weapon;
+            const char* killer = (attacker >= 0 && attacker != victim)
+                                 ? g->player_names[attacker] : "world";
+            LOG_EVENT("death victim=%s killer=%s weapon=%s",
+                      g->player_names[victim], killer, wname);
+            char ss[64];
+            snprintf(ss, sizeof(ss), "death_%s_%s", killer, wname);
+            log_screenshot_request(ss);
         }
         if (attacker >= 0 && attacker != victim) {
             g->score[attacker]++;
@@ -320,6 +373,72 @@ void game_damage_player(Game* g, int victim, int attacker, int dmg, int weapon) 
                 g->kill_confirm_timer = 0.6f;
                 g->kill_streak_timer  = 4.0f;
                 g->kill_streak_count++;
+                snd_play(SND_KILL_CONFIRM);
+
+                /* --- Announcer --- */
+                {
+                    bool announced = false;
+
+                    /* First blood: very first kill of the match */
+                    if (!g->first_blood_done) {
+                        g->first_blood_done = true;
+                        game_announce(g, "FIRST BLOOD!", (Color){255, 60, 60, 255}, false);
+                        announced = true;
+                    }
+
+                    /* Multi-kill window: another kill within 3s of the last one */
+                    if (!announced) {
+                        if (g->multikill_timer > 0.0f) {
+                            g->multikill_count++;
+                        } else {
+                            g->multikill_count = 1;
+                        }
+                        g->multikill_timer = 3.0f;
+
+                        if (g->multikill_count >= 2) {
+                            const char* mk_msgs[] = {
+                                "DOUBLE KILL!", "TRIPLE KILL!",
+                                "ULTRA KILL!", "MONSTER KILL!"
+                            };
+                            int idx = g->multikill_count - 2;
+                            if (idx > 3) idx = 3;
+                            game_announce(g, mk_msgs[idx],
+                                          (Color){255, 180, 20, 255}, (idx >= 1));
+                            announced = true;
+                        }
+                    } else {
+                        /* Not a multi-kill context this kill — open a fresh window */
+                        g->multikill_count = 1;
+                        g->multikill_timer = 3.0f;
+                    }
+
+                    /* Killing spree milestones */
+                    if (!announced) {
+                        const char* spree_msg = NULL;
+                        bool spree_big = false;
+                        switch (g->kill_streak_count) {
+                            case  3: spree_msg = "KILLING SPREE!"; break;
+                            case  5: spree_msg = "RAMPAGE!";       break;
+                            case  7: spree_msg = "DOMINATING!";    spree_big = true; break;
+                            case 10: spree_msg = "UNSTOPPABLE!";   spree_big = true; break;
+                            case 15: spree_msg = "GODLIKE!";       spree_big = true; break;
+                            case 20: spree_msg = "WICKED SICK!";   spree_big = true; break;
+                        }
+                        if (spree_msg)
+                            game_announce(g, spree_msg, (Color){255, 100, 20, 255}, spree_big);
+                    }
+                }
+
+                LOG_EVENT("kill attacker=%s victim=%s weapon=%s streak=%d",
+                          g->player_names[attacker], g->player_names[victim],
+                          wname, g->kill_streak_count);
+                char ss[64];
+                snprintf(ss, sizeof(ss), "kill_%s_%s", g->player_names[victim], wname);
+                log_screenshot_request(ss);
+            } else {
+                /* Log all kills even when not involving local player */
+                LOG_EVENT("kill attacker=%s victim=%s weapon=%s",
+                          g->player_names[attacker], g->player_names[victim], wname);
             }
         } else {
             g->score[victim]--;
@@ -418,7 +537,7 @@ void game_damage_player(Game* g, int victim, int attacker, int dmg, int weapon) 
         /* Drop a weapon/ammo pickup where the victim died — gives others
          * a reason to engage kills. Prefers the weapon they were holding
          * if it had ammo; otherwise drops whatever they had most of. */
-        if (g->mode != OAS_MODE_TACTICAL && g->mode != OAS_MODE_SANDBOX) {
+        if (g->mode != OAS_MODE_SANDBOX) {
             int drop_kind = 0;      /* which PICKUP_* */
             int drop_weapon = -1;
             /* Priority: held weapon first if it had ammo */
@@ -454,10 +573,7 @@ void game_damage_player(Game* g, int victim, int attacker, int dmg, int weapon) 
             }
         }
 
-        /* Respawn: 3s delay gives a clear death pause, Tactical = round end only */
-        if (g->mode != OAS_MODE_TACTICAL) {
-            ve->respawn_timer = 3.0f;
-        }
+        ve->respawn_timer = 3.0f;
     }
 }
 
@@ -517,12 +633,23 @@ void game_apply_cmd(Game* g, int slot, const OasCmd* cmd) {
         float d = Vector3Distance(p->pos, e->pos);
         if (d < 1.2f) {
             switch (p->team) {
-                case PICKUP_ARMOR:   e->armor = (e->armor + 50) > 150 ? 150 : e->armor + 50; break;
-                case PICKUP_HEALTH:  e->health = (e->health + 25) > 100 ? 100 : e->health + 25; break;
-                case PICKUP_ROCKETS: e->ammo[2] += 5; break;
-                case PICKUP_RAILS:   e->ammo[3] += 3; break;
-                case PICKUP_SHELLS:  e->ammo[1] += 10; break;
+                case PICKUP_ARMOR:    e->armor = (e->armor + 50) > 150 ? 150 : e->armor + 50; break;
+                case PICKUP_HEALTH:   e->health = (e->health + 25) > 100 ? 100 : e->health + 25; break;
+                case PICKUP_ROCKETS:  e->ammo[2] += 5; break;
+                case PICKUP_RAILS:    e->ammo[3] += 3; break;
+                case PICKUP_SHELLS:   e->ammo[1] += 10; break;
+                case PICKUP_MG_AMMO:  e->ammo[4] += 25; break;
+                case PICKUP_QUAD:
+                    g->quad_time[e->owner] = 30.0f;
+                    if ((int)e->owner == g->local_player_slot) snd_play(SND_QUAD_PICKUP);
+                    break;
+                case PICKUP_MEGAHEALTH:
+                    e->health = 150;
+                    g->megahealth_decay[e->owner] = 20.0f;  /* 20s to decay from 150→100 */
+                    if ((int)e->owner == g->local_player_slot) snd_play(SND_MEGA_PICKUP);
+                    break;
             }
+            script_on_pickup(g, slot, p->team);
             p->flags |= EF_PICKED_UP;
             /* Dropped pickups (armor == 1 sentinel) vanish on pickup instead of
              * respawning. Map pickups respawn on a 15s timer as before. */
@@ -556,6 +683,15 @@ void game_apply_cmd(Game* g, int slot, const OasCmd* cmd) {
                     /* Score the capture */
                     g->team_score[my_team]++;
                     g->score[slot] += 5;   /* bonus to personal score */
+                    script_on_flag_captured(g, slot, my_team);
+                    LOG_EVENT("flag_captured team=%d carrier=%s score=%d-%d",
+                              my_team, g->player_names[slot],
+                              g->team_score[1], g->team_score[2]);
+                    if (slot == g->local_player_slot || true) {
+                        char ss[32];
+                        snprintf(ss, sizeof(ss), "flag_cap_team%d", my_team);
+                        log_screenshot_request(ss);
+                    }
                     /* Return enemy flag to its home */
                     if (g->flag_ent_slot[enemy_team] >= 0) {
                         OasEntity* ef = &g->ents[g->flag_ent_slot[enemy_team]];
@@ -609,6 +745,7 @@ void game_apply_cmd(Game* g, int slot, const OasCmd* cmd) {
                 if (!(fe->flags & EF_FLAG_CARRIED) && d < 1.5f) {
                     g->flag_carrier[t] = slot;
                     fe->flags = EF_FLAG_CARRIED;
+                    script_on_flag_taken(g, slot, t);
                     g->flag_return_timer[t] = 0;
                     snprintf(g->ctf_announce, sizeof(g->ctf_announce),
                              "%s HAS THE %s FLAG!",
@@ -637,6 +774,7 @@ void game_tick(Game* g) {
     if (g->paused) return;
     g->tick++;
     g->round_time += OAS_TICK_DT;
+    script_on_tick(g, OAS_TICK_DT);
 
     /* Bots think */
     for (int slot = 0; slot < OAS_MAX_PLAYERS; slot++) {
@@ -687,18 +825,39 @@ void game_tick(Game* g) {
     }
 
     /* Decay UI feedback */
-    if (g->hit_flash > 0)  g->hit_flash  -= OAS_TICK_DT;
-    if (g->pain_flash > 0) g->pain_flash -= OAS_TICK_DT;
+    if (g->hit_flash > 0)       g->hit_flash      -= OAS_TICK_DT;
+    if (g->pain_flash > 0)      g->pain_flash     -= OAS_TICK_DT;
+    if (g->last_hit_timer > 0)  g->last_hit_timer -= OAS_TICK_DT;
     if (g->cam_shake > 0) {
         g->cam_shake -= OAS_TICK_DT * 8.0f;
         if (g->cam_shake < 0.0f) g->cam_shake = 0.0f;
     }
     if (g->ctf_announce_timer > 0) g->ctf_announce_timer -= OAS_TICK_DT;
+
+    /* Powerup timers */
+    for (int i = 0; i < OAS_MAX_PLAYERS; i++) {
+        if (g->quad_time[i] > 0) {
+            g->quad_time[i] -= OAS_TICK_DT;
+            if (g->quad_time[i] < 0) g->quad_time[i] = 0;
+        }
+        if (g->megahealth_decay[i] > 0) {
+            g->megahealth_decay[i] -= OAS_TICK_DT;
+            OasEntity* pe = game_player_entity(g, i);
+            if (pe && !(pe->flags & EF_DEAD) && pe->health > 100) {
+                /* Drain at 2.5 HP/s — 20s to go from 150 to 100 */
+                pe->health -= 1;
+                if (pe->health < 100) pe->health = 100;
+            }
+            if (g->megahealth_decay[i] < 0) g->megahealth_decay[i] = 0;
+        }
+    }
     if (g->kill_confirm_timer > 0) g->kill_confirm_timer -= OAS_TICK_DT;
     if (g->kill_streak_timer  > 0) {
         g->kill_streak_timer -= OAS_TICK_DT;
         if (g->kill_streak_timer <= 0) g->kill_streak_count = 0;
     }
+    if (g->multikill_timer  > 0) g->multikill_timer  -= OAS_TICK_DT;
+    if (g->announcer_timer  > 0) g->announcer_timer  -= OAS_TICK_DT;
     /* Float damage numbers upward and expire them */
     {
         int w = 0;
@@ -711,6 +870,38 @@ void game_tick(Game* g) {
         g->dmg_number_count = w;
     }
     game_chat_tick(g, OAS_TICK_DT);
+
+    /* Periodic state snapshot — every 5 seconds */
+    g->snap_timer -= OAS_TICK_DT;
+    if (g->snap_timer <= 0.0f) {
+        g->snap_timer = 5.0f;
+
+        /* Count live entities */
+        int ent_count = 0;
+        for (int i = 0; i < g->ent_count; i++)
+            if (g->ents[i].active) ent_count++;
+
+        /* Build compact per-player string */
+        char players[512];
+        int  plen = 0;
+        for (int i = 0; i < OAS_MAX_PLAYERS && plen < 480; i++) {
+            if (!g->player_connected[i]) continue;
+            OasEntity* pe = game_player_entity(g, i);
+            const char* state = (pe && !(pe->flags & EF_DEAD)) ? "alive" : "dead";
+            int hp = pe ? pe->health : 0;
+            int w  = pe ? pe->weapon : -1;
+            plen += snprintf(players + plen, sizeof(players) - (size_t)plen,
+                             " %s%s:%s/hp=%d/w=%d/s=%d",
+                             g->player_names[i],
+                             g->player_is_bot[i] ? "(b)" : "",
+                             state, hp, w, g->score[i]);
+        }
+
+        LOG_I("[SNAP] t=%.1f mode=%d map=%s team1=%d team2=%d ents=%d%s",
+              g->round_time, g->mode, g->map_name,
+              g->team_score[1], g->team_score[2],
+              ent_count, players);
+    }
 
     /* CTF: update flag positions and return timers */
     if (g->mode == OAS_MODE_CTF) {
@@ -807,14 +998,42 @@ void game_tick(Game* g) {
             game_restart_match(g);
         }
     }
+    /* Fire match-end hook exactly once on the tick match_ended becomes true */
+    if (g->match_ended && g->match_end_timer == 0.0f) {
+        script_on_match_end(g, g->winner_slot, g->winner_team);
+        g->match_end_timer = OAS_TICK_DT;   /* advance past 0 so hook fires once */
+
+        /* Structured event log + match summary */
+        const char* winner_name = "nobody";
+        if (g->winner_slot >= 0 && g->winner_slot < OAS_MAX_PLAYERS)
+            winner_name = g->player_names[g->winner_slot];
+        else if (g->winner_team == 1) winner_name = "RED";
+        else if (g->winner_team == 2) winner_name = "BLUE";
+        LOG_EVENT("match_end map=%s mode=%d winner=%s score=%d/%d",
+                  g->map_name, g->mode, winner_name,
+                  g->team_score[1], g->team_score[2]);
+
+        /* Per-player summary */
+        LOG_I("[SUMMARY] --- Match ended on %s ---", g->map_name);
+        for (int i = 0; i < OAS_MAX_PLAYERS; i++) {
+            if (!g->player_connected[i]) continue;
+            LOG_I("[SUMMARY] %s%s  K=%d D=%d score=%d",
+                  g->player_names[i],
+                  g->player_is_bot[i] ? "(bot)" : "",
+                  g->score[i] > 0 ? g->score[i] : 0,
+                  g->deaths[i],
+                  g->score[i]);
+        }
+        log_screenshot_request("match_end");
+    }
 }
 
 /* ---- Match restart / map rotation ---- */
 
 /* Map rotation tables per gamemode. Keep these in sync with the maps that
  * exist in assets/maps/. If a mode has only one map, it just replays it. */
-static const char* MAP_ROT_FFA[] = { "dm_highrise", "dm_tower", "dm_arena", "dm_vertigo", NULL };
-static const char* MAP_ROT_TDM[] = { "dm_highrise", "dm_tower", "dm_arena", "dm_vertigo", NULL };
+static const char* MAP_ROT_FFA[] = { "dm_highrise", "dm_bunker", "dm_tower", "dm_arena", "dm_vertigo", NULL };
+static const char* MAP_ROT_TDM[] = { "dm_highrise", "dm_bunker", "dm_tower", "dm_arena", "dm_vertigo", NULL };
 static const char* MAP_ROT_CTF[] = { "ctf_twin", NULL };
 
 /* How many matches on a given map before rotating. With 2 matches per map,
@@ -865,7 +1084,14 @@ void game_restart_match(Game* g) {
     g->winner_team = 0;
     g->round_time = 0.0f;
     g->ctf_announce_timer = 0.0f;
-    g->ctf_announce[0] = '\0';
+    g->ctf_announce[0]    = '\0';
+    g->kill_streak_count  = 0;
+    g->kill_streak_timer  = 0.0f;
+    g->announcer_text[0]  = '\0';
+    g->announcer_timer    = 0.0f;
+    g->multikill_count    = 0;
+    g->multikill_timer    = 0.0f;
+    g->first_blood_done   = false;
 
     /* If rotating, load the next map; otherwise just respawn everyone on the
      * same map and reset pickup/flag state. */
@@ -897,6 +1123,8 @@ void game_restart_match(Game* g) {
             if (g->player_connected[slot]) game_respawn_player(g, slot);
         }
     }
+
+    game_announce(g, "FIGHT!", (Color){100, 255, 100, 255}, true);
 }
 
 /* Per-frame input buffers. Accumulated in game_poll_input (called every frame
@@ -916,7 +1144,8 @@ static Vector2  g_pending_mouse         = {0.0f, 0.0f};
 
 void game_poll_input(Game* g) {
     (void)g;
-    for (int k = KEY_ONE; k <= KEY_FOUR; k++) {
+    int wcount = weapons_count(g);
+    for (int k = KEY_ONE; k < KEY_ONE + wcount; k++) {
         if (IsKeyPressed(k)) g_pending_weapon_select = (uint8_t)(k - KEY_ONE + 1);
     }
     if (IsKeyPressed(KEY_Q)) g_pending_quick_switch = true;
@@ -990,13 +1219,14 @@ void game_build_local_cmd(Game* g) {
         if (me) {
             int dir = g_pending_wheel > 0 ? 1 : -1;
             int steps = (int)fabsf(g_pending_wheel);
+            int nw = weapons_count(g);
             if (steps < 1) steps = 1;
-            if (steps > 4) steps = 4;   /* clamp: can't cycle more than weapon count */
+            if (steps > nw) steps = nw;
             int w = me->weapon;
             for (int s = 0; s < steps; s++) {
                 int candidate = w;
-                for (int tries = 0; tries < 4; tries++) {
-                    candidate = (candidate + dir + 4) % 4;
+                for (int tries = 0; tries < nw; tries++) {
+                    candidate = (candidate + dir + nw) % nw;
                     if (me->ammo[candidate] > 0 || candidate == 0) {
                         w = candidate;
                         break;

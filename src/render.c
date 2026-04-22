@@ -4,6 +4,7 @@
 #include "map.h"
 #include "weapons.h"
 #include "settings.h"
+#include "script.h"
 
 #include "rlgl.h"
 
@@ -29,33 +30,148 @@ static Model     g_view_model[MAX_VIEW_MODELS];
 static bool      g_view_model_loaded[MAX_VIEW_MODELS];
 static bool      g_view_model_checked[MAX_VIEW_MODELS];
 
-static Texture2D gen_checker_tex(int w, int h, Color a, Color b, int cells) {
-    Image img = GenImageChecked(w, h, w / cells, h / cells, a, b);
-    Texture2D t = LoadTextureFromImage(img);
-    UnloadImage(img);
-    SetTextureFilter(t, TEXTURE_FILTER_POINT);  /* keep it pixelated */
-    return t;
+/* Custom player models — loaded lazily per slot, path-keyed for invalidation.
+ * Modders/scripts drop GLB/OBJ at any path and set it via script_get_player_model. */
+static Model  g_player_model[OAS_MAX_PLAYERS];
+static bool   g_player_model_loaded[OAS_MAX_PLAYERS];
+static char   g_player_model_path[OAS_MAX_PLAYERS][256];
+
+/* Deterministic pixel hash — cheap per-pixel pseudo-noise, no state. */
+static uint32_t px_hash(int x, int y) {
+    uint32_t h = (uint32_t)(x * 2246822519u) ^ (uint32_t)(y * 3266489917u);
+    h ^= h >> 13; h *= 0x85ebca6bu; h ^= h >> 15;
+    return h;
 }
 
-/* Stone-tile floor texture: solid base with thin grout lines on a grid.
- * Checkerboards produce horizontal-stripe artifacts at grazing angles because
- * the alternating dark/light rows compress into a few pixels.  Grid lines on
- * a solid base filter away cleanly — at distance you get a uniform stone color,
- * no bands. tile_px is the tile size in pixels; grout lines are 1px wide. */
-static Texture2D gen_tile_tex(int w, int h, int tile_px, Color base, Color grout) {
-    Image img = GenImageColor(w, h, base);
+static void finish_tex(Texture2D* t) {
+    GenTextureMipmaps(t);
+    SetTextureFilter(*t, TEXTURE_FILTER_ANISOTROPIC_16X);
+    SetTextureWrap(*t, TEXTURE_WRAP_REPEAT);
+}
+
+/* Quake-style dark stone/metal panel walls.
+ * 256×256, repeats once per 2m wall face.
+ * 64px panel grid with 2px seams, rivet dots at corners, value-noise grunge. */
+static Texture2D gen_wall_tex(int w, int h) {
+    const int PANEL = 64, SEAM = 2, RR = 3;
+    Image img = GenImageColor(w, h, (Color){70, 63, 55, 255});
     for (int y = 0; y < h; y++) {
         for (int x = 0; x < w; x++) {
-            if (x % tile_px == 0 || y % tile_px == 0)
-                ImageDrawPixel(&img, x, y, grout);
+            int px = x % PANEL, py = y % PANEL;
+            bool sx = (px < SEAM || px >= PANEL - SEAM);
+            bool sy = (py < SEAM || py >= PANEL - SEAM);
+            if (sx || sy) {
+                ImageDrawPixel(&img, x, y, (Color){33, 29, 25, 255});
+                continue;
+            }
+            /* Rivet dots near each corner */
+            int cx[4] = { SEAM+RR+1, PANEL-SEAM-RR-2, SEAM+RR+1, PANEL-SEAM-RR-2 };
+            int cy[4] = { SEAM+RR+1, SEAM+RR+1, PANEL-SEAM-RR-2, PANEL-SEAM-RR-2 };
+            bool rivet = false;
+            for (int k = 0; k < 4; k++) {
+                int ddx = px - cx[k], ddy = py - cy[k];
+                if (ddx*ddx + ddy*ddy <= RR*RR) { rivet = true; break; }
+            }
+            if (rivet) {
+                ImageDrawPixel(&img, x, y, (Color){108, 98, 85, 255});
+                continue;
+            }
+            /* Per-pixel fine noise */
+            uint32_t hv = px_hash(x, y);
+            int var = (int)((hv & 0x3F) - 32);
+            /* Coarse grunge patch (darker blotches) */
+            uint32_t grunge = px_hash(x >> 4, y >> 4);
+            int gd = (grunge & 0xFF) < 55 ? -20 : (grunge & 0xFF) < 95 ? -9 : 0;
+            /* Inner bevel: darken 4px from seam edge */
+            int ed = px < SEAM+4 ? px-SEAM : px >= PANEL-SEAM-4 ? PANEL-SEAM-1-px :
+                     py < SEAM+4 ? py-SEAM : py >= PANEL-SEAM-4 ? PANEL-SEAM-1-py : 99;
+            int bevel = ed < 4 ? (4-ed)*5 : 0;
+            int r = 70 + var/2 + gd - bevel;
+            int g = 63 + var/2 + gd - bevel;
+            int b = 55 + var/2 + gd - bevel;
+            r = r < 0 ? 0 : r > 255 ? 255 : r;
+            g = g < 0 ? 0 : g > 255 ? 255 : g;
+            b = b < 0 ? 0 : b > 255 ? 255 : b;
+            ImageDrawPixel(&img, x, y, (Color){r, g, b, 255});
         }
     }
-    Texture2D t = LoadTextureFromImage(img);
-    UnloadImage(img);
-    GenTextureMipmaps(&t);
-    SetTextureFilter(t, TEXTURE_FILTER_ANISOTROPIC_16X);
-    SetTextureWrap(t, TEXTURE_WRAP_REPEAT);
-    return t;
+    Texture2D t = LoadTextureFromImage(img); UnloadImage(img);
+    finish_tex(&t); return t;
+}
+
+/* Industrial metal floor plates — Half-Life grungy grating look.
+ * 256×256. 32px large plates with 8px sub-grating, rust spots, worn centers. */
+static Texture2D gen_floor_tex(int w, int h) {
+    const int PLATE = 32, GRATE = 8;
+    Image img = GenImageColor(w, h, (Color){48, 46, 43, 255});
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            int px = x % PLATE, py = y % PLATE;
+            bool plate_seam = (px == 0 || py == 0);
+            bool grate_seam = !plate_seam && (px % GRATE == 0 || py % GRATE == 0);
+            uint32_t hv  = px_hash(x, y);
+            uint32_t plv = px_hash(x / PLATE, y / PLATE);
+            int var  = (int)((hv  & 0x1F) - 16);
+            int pvar = (int)((plv & 0x0F) - 8);
+            int r, g, b;
+            if (plate_seam) {
+                r = 88 + var/3; g = 84 + var/3; b = 80 + var/3;
+            } else if (grate_seam) {
+                r = 30 + var/4; g = 29 + var/4; b = 27 + var/4;
+            } else {
+                r = 48 + var/2 + pvar; g = 46 + var/2 + pvar; b = 43 + var/2 + pvar;
+                /* Rust spot */
+                uint32_t rust = px_hash(x >> 2, y >> 2);
+                if ((rust & 0xFF) < 20) { r += 14; g -= 3; b -= 7; }
+                /* Worn center highlight per plate */
+                int cdx = px - PLATE/2, cdy = py - PLATE/2;
+                float cd = sqrtf((float)(cdx*cdx + cdy*cdy));
+                if (cd < PLATE * 0.30f) { int s = (int)(5*(1.0f - cd/(PLATE*0.30f))); r+=s; g+=s; b+=s; }
+            }
+            r = r < 0 ? 0 : r > 255 ? 255 : r;
+            g = g < 0 ? 0 : g > 255 ? 255 : g;
+            b = b < 0 ? 0 : b > 255 ? 255 : b;
+            ImageDrawPixel(&img, x, y, (Color){r, g, b, 255});
+        }
+    }
+    Texture2D t = LoadTextureFromImage(img); UnloadImage(img);
+    finish_tex(&t); return t;
+}
+
+/* Dark sci-fi tech-panel ceiling — Quake/HL industrial underground look.
+ * 128×128. 32px panels with blue-gray seams, every-4th-column light strip,
+ * screw dots at corners. */
+static Texture2D gen_ceiling_tex(int w, int h) {
+    const int PANEL = 32;
+    Image img = GenImageColor(w, h, (Color){20, 22, 30, 255});
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            int px = x % PANEL, py = y % PANEL;
+            bool seam = (px == 0 || py == 0);
+            int pcol = (x / PANEL) % 4;
+            uint32_t hv = px_hash(x, y);
+            int var = (int)((hv & 0x0F) - 8);
+            int r, g, b;
+            if (seam) {
+                r = 50 + var/2; g = 56 + var/2; b = 74 + var/2;
+            } else {
+                r = 20 + var; g = 22 + var; b = 30 + var;
+                if (pcol == 0) { r += 14; g += 16; b += 20; } /* light strip column */
+                /* Screw dots near corners */
+                int dx1=px-4, dy1=py-4, dx2=px-(PANEL-4), dy2=py-(PANEL-4);
+                if (dx1*dx1+dy1*dy1 < 6 || dx2*dx2+dy2*dy2 < 6 ||
+                    (px-4)*(px-4)+(py-(PANEL-4))*(py-(PANEL-4)) < 6 ||
+                    (px-(PANEL-4))*(px-(PANEL-4))+(py-4)*(py-4) < 6)
+                    { r=42; g=46; b=58; }
+            }
+            r = r < 0 ? 0 : r > 255 ? 255 : r;
+            g = g < 0 ? 0 : g > 255 ? 255 : g;
+            b = b < 0 ? 0 : b > 255 ? 255 : b;
+            ImageDrawPixel(&img, x, y, (Color){r, g, b, 255});
+        }
+    }
+    Texture2D t = LoadTextureFromImage(img); UnloadImage(img);
+    finish_tex(&t); return t;
 }
 
 static Texture2D gen_muzzle_tex(void) {
@@ -78,13 +194,9 @@ static Texture2D gen_muzzle_tex(void) {
 }
 
 void render_init(void) {
-    tex_wall    = gen_checker_tex(128, 128, (Color){140, 80, 60, 255},
-                                            (Color){100, 50, 40, 255}, 8);
-    tex_floor   = gen_tile_tex(256, 256, 32,
-                               (Color){68, 62, 58, 255},
-                               (Color){90, 84, 78, 255});
-    tex_ceiling = gen_checker_tex(128, 128, (Color){45, 45, 55, 255},
-                                            (Color){35, 35, 45, 255}, 8);
+    tex_wall    = gen_wall_tex(256, 256);
+    tex_floor   = gen_floor_tex(256, 256);
+    tex_ceiling = gen_ceiling_tex(128, 128);
     tex_muzzle  = gen_muzzle_tex();
     tex_ready = true;
 }
@@ -109,6 +221,13 @@ void render_shutdown(void) {
         }
         g_view_model_checked[i] = false;
     }
+    for (int i = 0; i < OAS_MAX_PLAYERS; i++) {
+        if (g_player_model_loaded[i]) {
+            UnloadModel(g_player_model[i]);
+            g_player_model_loaded[i] = false;
+            g_player_model_path[i][0] = '\0';
+        }
+    }
     tex_ready = false;
 }
 
@@ -131,45 +250,67 @@ static Camera3D build_camera(const OasEntity* p, float cam_shake) {
     return cam;
 }
 
-/* Draw a textured cube by 6 textured quads. raylib's DrawCubeTexture is deprecated
- * in newer versions, so we do it explicitly. */
+/* Directional face lighting — simulates a top-down ambient light source.
+ * N/S faces (±Z) are darkest; E/W faces (±X) are mid; top is brightest.
+ * Gives walls depth without any real lighting pass. */
+static inline Color shade_col(Color c, float f) {
+    return (Color){
+        (unsigned char)((float)c.r * f),
+        (unsigned char)((float)c.g * f),
+        (unsigned char)((float)c.b * f),
+        c.a
+    };
+}
+
+/* Draw a textured cube by 6 textured quads with directional face shading.
+ * raylib's DrawCubeTexture is deprecated in newer versions. */
 static void draw_textured_cube(Texture2D t, Vector3 center, float w, float h, float d, Color tint) {
     float x = center.x, y = center.y, z = center.z;
     float hw = w * 0.5f, hh = h * 0.5f, hd = d * 0.5f;
+    /* Per-face brightness: top=1.0, E/W=0.82, N/S=0.65, bottom=0.40 */
+    Color cns  = shade_col(tint, 0.65f);  /* north/south */
+    Color cew  = shade_col(tint, 0.82f);  /* east/west */
+    Color ctop = tint;                    /* top: full */
+    Color cbot = shade_col(tint, 0.40f);  /* bottom: darkest */
     rlSetTexture(t.id);
     rlBegin(RL_QUADS);
-      rlColor4ub(tint.r, tint.g, tint.b, tint.a);
-      /* +Z face */
+      /* +Z face (south) */
+      rlColor4ub(cns.r,  cns.g,  cns.b,  cns.a);
       rlNormal3f(0, 0, 1);
       rlTexCoord2f(0,0); rlVertex3f(x-hw, y-hh, z+hd);
       rlTexCoord2f(1,0); rlVertex3f(x+hw, y-hh, z+hd);
       rlTexCoord2f(1,1); rlVertex3f(x+hw, y+hh, z+hd);
       rlTexCoord2f(0,1); rlVertex3f(x-hw, y+hh, z+hd);
-      /* -Z face */
+      /* -Z face (north) */
+      rlColor4ub(cns.r,  cns.g,  cns.b,  cns.a);
       rlNormal3f(0, 0, -1);
       rlTexCoord2f(1,0); rlVertex3f(x-hw, y-hh, z-hd);
       rlTexCoord2f(1,1); rlVertex3f(x-hw, y+hh, z-hd);
       rlTexCoord2f(0,1); rlVertex3f(x+hw, y+hh, z-hd);
       rlTexCoord2f(0,0); rlVertex3f(x+hw, y-hh, z-hd);
-      /* +X face */
+      /* +X face (east) */
+      rlColor4ub(cew.r,  cew.g,  cew.b,  cew.a);
       rlNormal3f(1, 0, 0);
       rlTexCoord2f(1,0); rlVertex3f(x+hw, y-hh, z-hd);
       rlTexCoord2f(1,1); rlVertex3f(x+hw, y+hh, z-hd);
       rlTexCoord2f(0,1); rlVertex3f(x+hw, y+hh, z+hd);
       rlTexCoord2f(0,0); rlVertex3f(x+hw, y-hh, z+hd);
-      /* -X face */
+      /* -X face (west) */
+      rlColor4ub(cew.r,  cew.g,  cew.b,  cew.a);
       rlNormal3f(-1, 0, 0);
       rlTexCoord2f(0,0); rlVertex3f(x-hw, y-hh, z-hd);
       rlTexCoord2f(1,0); rlVertex3f(x-hw, y-hh, z+hd);
       rlTexCoord2f(1,1); rlVertex3f(x-hw, y+hh, z+hd);
       rlTexCoord2f(0,1); rlVertex3f(x-hw, y+hh, z-hd);
-      /* +Y face */
+      /* +Y face (top) */
+      rlColor4ub(ctop.r, ctop.g, ctop.b, ctop.a);
       rlNormal3f(0, 1, 0);
       rlTexCoord2f(0,1); rlVertex3f(x-hw, y+hh, z-hd);
       rlTexCoord2f(0,0); rlVertex3f(x-hw, y+hh, z+hd);
       rlTexCoord2f(1,0); rlVertex3f(x+hw, y+hh, z+hd);
       rlTexCoord2f(1,1); rlVertex3f(x+hw, y+hh, z-hd);
-      /* -Y face */
+      /* -Y face (bottom) */
+      rlColor4ub(cbot.r, cbot.g, cbot.b, cbot.a);
       rlNormal3f(0, -1, 0);
       rlTexCoord2f(0,0); rlVertex3f(x-hw, y-hh, z-hd);
       rlTexCoord2f(1,0); rlVertex3f(x+hw, y-hh, z-hd);
@@ -238,6 +379,11 @@ static void draw_riser(Texture2D t,
     rlSetTexture(0);
 }
 
+/* Per-map color palette — wall tint is set by render_world before draw_map. */
+static Color g_map_wall_tint  = {255, 255, 255, 255};
+static Color g_map_floor_tint = {255, 255, 255, 255};
+static Color g_map_ceil_tint  = {140, 145, 160, 255};  /* always dimmer + blue-shifted */
+
 static void draw_map(const Map* m) {
     if (!m) return;
     float cs = m->cell_size;
@@ -251,8 +397,8 @@ static void draw_map(const Map* m) {
             Vector3 mid = { x0 + cs * 0.5f, 0, z0 + cs * 0.5f };
 
             if (c->flags & 0x1) {
-                /* Solid wall */
-                draw_textured_cube(tex_wall, (Vector3){mid.x, 2.0f, mid.z}, cs, 4.0f, cs, WHITE);
+                /* Solid wall — 6m tall to match raised default ceiling height */
+                draw_textured_cube(tex_wall, (Vector3){mid.x, 3.0f, mid.z}, cs, 6.0f, cs, g_map_wall_tint);
                 continue;
             }
 
@@ -260,23 +406,19 @@ static void draw_map(const Map* m) {
             int  rdir    = (c->flags >> 2) & 0x3;
 
             if (is_ramp) {
-                /* Compute per-corner floor heights.
-                 * Corner order: (x0,z0), (x0,z1), (x1,z1), (x1,z0).
-                 * t values at corners: dir 0(+X): t=fx/cs, dir 1(-X): t=1-fx/cs,
-                 *                      dir 2(+Z): t=fz/cs, dir 3(-Z): t=1-fz/cs. */
                 float fh = c->floor_h;
                 float y00, y01, y10, y11;
                 switch (rdir) {
-                    case 0: y00=fh+0; y01=fh+0; y10=fh+1; y11=fh+1; break; /* rises +X */
-                    case 1: y00=fh+1; y01=fh+1; y10=fh+0; y11=fh+0; break; /* rises -X */
-                    case 2: y00=fh+0; y01=fh+1; y10=fh+0; y11=fh+1; break; /* rises +Z */
-                    default:y00=fh+1; y01=fh+0; y10=fh+1; y11=fh+0; break; /* rises -Z */
+                    case 0: y00=fh+0; y01=fh+0; y10=fh+1; y11=fh+1; break;
+                    case 1: y00=fh+1; y01=fh+1; y10=fh+0; y11=fh+0; break;
+                    case 2: y00=fh+0; y01=fh+1; y10=fh+0; y11=fh+1; break;
+                    default:y00=fh+1; y01=fh+0; y10=fh+1; y11=fh+0; break;
                 }
-                draw_ramp_quad(tex_floor, x0, x1, z0, z1, y00, y01, y11, y10, tile_scale, WHITE);
-                draw_floor_quad(tex_ceiling, x0, x1, c->ceil_h, z0, z1, tile_scale, WHITE);
+                draw_ramp_quad(tex_floor, x0, x1, z0, z1, y00, y01, y11, y10, tile_scale, g_map_floor_tint);
+                draw_floor_quad(tex_ceiling, x0, x1, c->ceil_h, z0, z1, tile_scale, g_map_ceil_tint);
             } else {
-                draw_floor_quad(tex_floor, x0, x1, c->floor_h, z0, z1, tile_scale, WHITE);
-                draw_floor_quad(tex_ceiling, x0, x1, c->ceil_h, z0, z1, tile_scale, WHITE);
+                draw_floor_quad(tex_floor,   x0, x1, c->floor_h, z0, z1, tile_scale, g_map_floor_tint);
+                draw_floor_quad(tex_ceiling, x0, x1, c->ceil_h,  z0, z1, tile_scale, g_map_ceil_tint);
             }
 
             /* Riser walls: only for flat cells. Ramp cells are transitional by
@@ -307,15 +449,86 @@ static void draw_map(const Map* m) {
                     if (my_floor <= nb_floor) continue;
                     draw_riser(tex_wall,
                                rex0[d], rez0[d], rex1[d], rez1[d],
-                               nb_floor, my_floor, tile_scale, WHITE);
+                               nb_floor, my_floor, tile_scale, g_map_wall_tint);
                 }
             }
         }
     }
 }
 
+/* Lazy-load a custom player model for the given slot. Returns NULL if no model
+ * is configured or the file doesn't exist. Invalidates cache when path changes. */
+static Model* get_player_model(int slot) {
+    if (slot < 0 || slot >= OAS_MAX_PLAYERS) return NULL;
+    const char* path = script_get_player_model(slot);
+    if (!path || !path[0]) {
+        /* No model requested — free any cached model */
+        if (g_player_model_loaded[slot]) {
+            UnloadModel(g_player_model[slot]);
+            g_player_model_loaded[slot] = false;
+            g_player_model_path[slot][0] = '\0';
+        }
+        return NULL;
+    }
+    /* Invalidate if path changed */
+    if (g_player_model_loaded[slot] &&
+        strncmp(g_player_model_path[slot], path, 255) != 0) {
+        UnloadModel(g_player_model[slot]);
+        g_player_model_loaded[slot] = false;
+    }
+    if (!g_player_model_loaded[slot]) {
+        snprintf(g_player_model_path[slot], 256, "%s", path);
+        if (FileExists(path)) {
+            Model m = LoadModel(path);
+            if (m.meshCount > 0) {
+                g_player_model[slot] = m;
+                g_player_model_loaded[slot] = true;
+                LOG_I("[render] loaded custom player model slot %d: %s", slot, path);
+            } else {
+                UnloadModel(m);
+                LOG_W("[render] custom player model failed to load: %s", path);
+                /* Store empty path so we don't retry every frame */
+                g_player_model_path[slot][0] = '\0';
+            }
+        }
+    }
+    return g_player_model_loaded[slot] ? &g_player_model[slot] : NULL;
+}
+
 /* Simple humanoid model: blocky Doom-style body built from cubes. */
 static void draw_player_model(const OasEntity* e) {
+    int slot = (int)e->owner;
+
+    /* ---- Custom 3D model (set by script via oas.set_player_model) ---- */
+    Model* cm = get_player_model(slot);
+    if (cm) {
+        /* Most humanoid GLBs/OBJs are authored facing +Z.
+         * OAS yaw=0 is facing -Z, so we add 180° to align correctly. */
+        float yaw_deg = e->yaw * (180.0f / 3.14159265f) + 180.0f;
+        /* Scale 1.0 = 1 world unit. Models should be ~1.8u tall.
+         * Positioned at foot level (e->pos.y = floor). */
+        DrawModelEx(*cm, e->pos, (Vector3){0, 1, 0}, yaw_deg,
+                    (Vector3){1.0f, 1.0f, 1.0f}, WHITE);
+
+        /* Spawn protection shimmer still drawn for custom models */
+        if (e->spawn_protect > 0.0f) {
+            float pulse = 0.5f + 0.5f * sinf((float)GetTime() * 10.0f);
+            unsigned char a = (unsigned char)(120 + pulse * 100);
+            DrawCube((Vector3){e->pos.x, e->pos.y + 1.0f, e->pos.z},
+                     1.4f, 2.2f, 1.4f, (Color){255, 220, 120, (unsigned char)(a / 4)});
+        }
+        /* Team ring at feet */
+        if (e->team == 1 || e->team == 2) {
+            Color ring = (e->team == 1)
+                ? (Color){255, 80, 70, 180}
+                : (Color){80, 150, 255, 180};
+            DrawCube((Vector3){e->pos.x, e->pos.y + 0.02f, e->pos.z},
+                     1.2f, 0.04f, 1.2f, ring);
+        }
+        return;
+    }
+
+    /* ---- Procedural humanoid (default fallback) ---- */
     /* Team 1 = RED (CTF red base), Team 2 = BLUE, Team 0 = neutral */
     Color body, body_dark, shoulder;
     if (e->team == 1) {          /* Red team */
@@ -467,6 +680,14 @@ static void draw_player_model(const OasEntity* e) {
     }
 }
 
+static void draw_player_quad_aura(const Game* g, const OasEntity* e) {
+    if (e->owner >= OAS_MAX_PLAYERS) return;
+    if (g->quad_time[e->owner] <= 0.0f) return;
+    float pulse = 0.5f + 0.5f * sinf((float)GetTime() * 5.0f);
+    unsigned char a = (unsigned char)(40.0f + 30.0f * pulse);
+    DrawSphere(Vector3Add(e->pos, (Vector3){0, 0.9f, 0}), 0.75f, (Color){60, 140, 255, a});
+}
+
 static void draw_pickup(const OasEntity* e, double time) {
     if (e->flags & EF_PICKED_UP) return;
     float bob  = sinf((float)time * 2.5f) * 0.10f;
@@ -543,6 +764,69 @@ static void draw_pickup(const OasEntity* e, double time) {
             DrawCylinderEx((Vector3){0,-0.16f,0}, (Vector3){0,0.22f,0}, 0.22f, 0.22f, 8, cg);
             break;
         }
+        case PICKUP_QUAD: {
+            /* Quad Damage: spinning blue energy cube with electric corner spikes */
+            Color cc  = (Color){40,  140, 255, 255};   /* electric blue */
+            Color cch = (Color){140, 220, 255, 255};   /* bright highlight */
+            Color cg  = (Color){80,  160, 255, 70};    /* glow */
+            Color cgi = (Color){120, 200, 255, 150};   /* bright inner glow */
+            /* Outer glow halo */
+            DrawSphere((Vector3){0, 0.1f, 0}, 0.42f, (Color){60, 140, 255, 35});
+            /* Main cube */
+            DrawCube((Vector3){0, 0.0f, 0}, 0.36f, 0.36f, 0.36f, cc);
+            DrawCubeWires((Vector3){0, 0.0f, 0}, 0.38f, 0.38f, 0.38f, cch);
+            /* Inner bright core */
+            DrawCube((Vector3){0, 0.0f, 0}, 0.16f, 0.16f, 0.16f, cgi);
+            /* Corner spike lines extending from the cube corners */
+            float s = 0.20f;
+            DrawCylinder((Vector3){-s,-s,-s}, 0.03f, 0.0f, 0.14f, 4, cch);
+            DrawCylinder((Vector3){ s,-s,-s}, 0.03f, 0.0f, 0.14f, 4, cch);
+            DrawCylinder((Vector3){-s, s,-s}, 0.03f, 0.0f, 0.14f, 4, cch);
+            DrawCylinder((Vector3){ s, s,-s}, 0.03f, 0.0f, 0.14f, 4, cch);
+            /* Surrounding flat glow disc */
+            DrawCylinderEx((Vector3){0,-0.20f,0}, (Vector3){0,0.22f,0}, 0.36f, 0.36f, 8, cg);
+            break;
+        }
+        case PICKUP_MEGAHEALTH: {
+            /* Mega Health: tall emerald green orb with cross emblem */
+            Color gc  = (Color){40,  220, 100, 255};   /* bright green */
+            Color gch = (Color){160, 255, 200, 255};   /* highlight */
+            Color gd  = (Color){20,  140, 60,  255};   /* dark */
+            Color gg  = (Color){60,  200, 100, 50};    /* glow */
+            /* Outer glow */
+            DrawSphere((Vector3){0, 0.15f, 0}, 0.50f, (Color){50, 220, 100, 30});
+            /* Main orb */
+            DrawSphere((Vector3){0, 0.15f, 0}, 0.35f, gc);
+            /* Bright top highlight */
+            DrawSphere((Vector3){0, 0.32f, 0}, 0.15f, gch);
+            /* Cross emblem on front face */
+            DrawCube((Vector3){0, 0.15f,-0.37f}, 0.08f, 0.24f, 0.02f, gch);  /* vertical */
+            DrawCube((Vector3){0, 0.15f,-0.37f}, 0.24f, 0.08f, 0.02f, gch);  /* horizontal */
+            /* Equatorial glow ring */
+            DrawCylinderEx((Vector3){0,-0.08f,0}, (Vector3){0,0.40f,0}, 0.40f, 0.40f, 10, gg);
+            (void)gd;
+            break;
+        }
+        case PICKUP_MG_AMMO: {
+            /* Green ammo belt box: flat box + belt strip + bolt detail */
+            Color cb  = (Color){60,  100, 55,  255};   /* dark olive box */
+            Color cbh = (Color){90,  145, 80,  255};   /* highlight */
+            Color belt= (Color){200, 180, 60,  255};   /* ammo belt gold */
+            Color cg  = (Color){80,  200, 60,  40};    /* glow */
+            /* Box body */
+            DrawCube((Vector3){0, 0.0f, 0}, 0.40f, 0.22f, 0.26f, cb);
+            DrawCube((Vector3){0, 0.11f, 0}, 0.40f, 0.02f, 0.26f, cbh);
+            /* Belt strip across the front */
+            DrawCube((Vector3){0, 0.04f, -0.14f}, 0.38f, 0.08f, 0.01f, belt);
+            /* Rows of rounds visible in strip */
+            for (int i = -2; i <= 2; i++) {
+                DrawCylinder((Vector3){(float)i * 0.07f, 0.04f, -0.145f}, 0.02f, 0.02f, 0.06f, 5,
+                             (Color){220, 210, 100, 255});
+            }
+            /* Glow halo */
+            DrawCylinderEx((Vector3){0,-0.16f,0}, (Vector3){0,0.24f,0}, 0.28f, 0.28f, 8, cg);
+            break;
+        }
         default: {
             DrawCube((Vector3){0,0,0}, 0.4f, 0.4f, 0.4f, GRAY);
             break;
@@ -561,11 +845,26 @@ static void draw_entities(const Game* g, int skip_slot) {
             case ENT_PLAYER: {
                 if (e->owner == (uint8_t)skip_slot) continue;
                 draw_player_model(e);
+                draw_player_quad_aura(g, e);
                 break;
             }
             case ENT_PROJECTILE: {
-                DrawSphere(e->pos, 0.18f, (Color){255, 180, 40, 255});
-                DrawSphere(e->pos, 0.32f, (Color){255, 120, 20, 120});
+                /* Rocket — nose + bright exhaust glow */
+                DrawSphere(e->pos, 0.17f, (Color){220, 90,  40, 255});
+                DrawSphere(e->pos, 0.28f, (Color){255, 200, 80, 90});
+                /* Flame trail: 3 fading spheres offset backward along velocity */
+                float spd = sqrtf(e->vel.x*e->vel.x + e->vel.y*e->vel.y + e->vel.z*e->vel.z);
+                if (spd > 0.01f) {
+                    float inv = 1.0f / spd;
+                    float dx = -e->vel.x * inv, dy = -e->vel.y * inv, dz = -e->vel.z * inv;
+                    for (int ti = 1; ti <= 3; ti++) {
+                        float off = ti * 0.22f;
+                        Vector3 tp = { e->pos.x + dx*off, e->pos.y + dy*off, e->pos.z + dz*off };
+                        unsigned char ta = (unsigned char)(180 - ti * 50);
+                        float tr = 0.28f - ti * 0.06f;
+                        DrawSphere(tp, tr, (Color){255, 140 - ti*30, 20, ta});
+                    }
+                }
                 break;
             }
             case ENT_PICKUP:
@@ -573,12 +872,31 @@ static void draw_entities(const Game* g, int skip_slot) {
                 break;
             case ENT_EFFECT: {
                 if (e->team == 2) {
-                    /* Explosion */
-                    float age = 0.35f - e->lifetime;
-                    float radius = 0.5f + age * 8.0f;
-                    unsigned char a = (unsigned char)(e->lifetime / 0.35f * 200.0f);
-                    DrawSphere(e->pos, radius, (Color){255, 180, 60, a});
-                    DrawSphere(e->pos, radius * 0.7f, (Color){255, 100, 30, a});
+                    /* Explosion — layered fireball: bright core, outer fireball,
+                     * dark smoke shell, ground ring */
+                    float total = 0.45f;
+                    float age  = total - e->lifetime;
+                    float t    = e->lifetime / total;      /* 1→0 */
+                    float r0   = 0.25f + age * 6.0f;      /* inner core — fast */
+                    float r1   = 0.40f + age * 9.5f;      /* mid fireball */
+                    float r2   = 0.55f + age * 12.0f;     /* outer smoke shell */
+                    unsigned char ac = (unsigned char)(t * t * 255.0f);       /* core alpha */
+                    unsigned char af = (unsigned char)(t * 190.0f);            /* fireball */
+                    unsigned char as_ = (unsigned char)(t * (1.0f - t) * 4.0f * 100.0f); /* smoke peaks mid */
+                    /* Outer smoke */
+                    DrawSphere(e->pos, r2, (Color){50, 40, 35, as_});
+                    /* Mid fireball */
+                    DrawSphere(e->pos, r1, (Color){255, 130, 30, af});
+                    /* Bright core */
+                    DrawSphere(e->pos, r0, (Color){255, 240, 180, ac});
+                    /* Ground scorch ring — only while close to peak */
+                    if (t > 0.3f) {
+                        float ring_r = r1 * 0.8f;
+                        unsigned char ra = (unsigned char)(af * 0.6f);
+                        Vector3 gp = { e->pos.x, e->pos.y - r0 * 0.5f, e->pos.z };
+                        DrawCircle3D(gp, ring_r, (Vector3){1,0,0}, 90.0f,
+                                     (Color){255, 100, 20, ra});
+                    }
                 } else if (e->team == 1) {
                     /* Tracer: pos = start, vel = endpoint (abused field) */
                     if (e->weapon == 3) {
@@ -692,6 +1010,11 @@ static bool     g_drew_3d_viewmodel = false;
 static Camera3D g_last_cam;
 static bool     g_last_cam_valid = false;
 
+/* Death free-look: last alive eye position.  Stored each frame when the local
+ * player is alive so the camera stays at the death spot (not the floor where
+ * the body lands) while the player rotates their view during the death pause. */
+static Vector3  g_death_cam_pos = {0};
+
 /* Forward declaration — defined later after texture loaders */
 static bool draw_viewmodel_3d(const Game* g, const OasEntity* me, Camera3D cam);
 
@@ -702,8 +1025,21 @@ void render_world(const Game* g, float alpha) {
         ? game_player_entity((Game*)g, g->local_player_slot)
         : NULL;
     Camera3D cam;
-    if (me) cam = build_camera(me, g->cam_shake);
-    else {
+    if (me && !(me->flags & EF_DEAD)) {
+        cam = build_camera(me, g->cam_shake);
+        /* Store alive eye position for death free-look */
+        g_death_cam_pos = cam.position;
+    } else if (me && (me->flags & EF_DEAD)) {
+        /* Death free-look: camera stays at death position, rotates with mouse */
+        float cy = cosf(me->yaw), sy = sinf(me->yaw);
+        float cp = cosf(me->pitch), sp = sinf(me->pitch);
+        Vector3 fwd = { -sy * cp, sp, -cy * cp };
+        cam.position  = g_death_cam_pos;
+        cam.target    = Vector3Add(g_death_cam_pos, fwd);
+        cam.up        = (Vector3){0, 1, 0};
+        cam.fovy      = g_settings.fov;
+        cam.projection = CAMERA_PERSPECTIVE;
+    } else {
         cam = (Camera3D){
             .position = (Vector3){20, 12, 20},
             .target = (Vector3){10, 0, 10},
@@ -715,24 +1051,33 @@ void render_world(const Game* g, float alpha) {
     g_last_cam_valid = true;
     BeginMode3D(cam);
 
-    /* Sky ceiling — large dark plane above map so players never look into void.
-     * Drawn first at max possible ceiling height (9m), covering full map extent. */
-    if (g->map) {
-        float mw = g->map->w * g->map->cell_size;
-        float mh = g->map->h * g->map->cell_size;
-        float sky_y = 9.5f;
-        float sky_half = fmaxf(mw, mh) * 0.6f + 20.0f;
-        float cx = mw * 0.5f, cz = mh * 0.5f;
-        rlDisableBackfaceCulling();
-        DrawPlane((Vector3){cx, sky_y, cz}, (Vector2){sky_half * 2, sky_half * 2},
-                  (Color){22, 24, 32, 255});
-        /* Distant "wall" planes at map edges for depth */
-        Color sky_wall = (Color){18, 20, 28, 255};
-        DrawPlane((Vector3){cx,       sky_y * 0.5f, -sky_half + cz}, (Vector2){sky_half * 2, sky_y}, sky_wall);
-        DrawPlane((Vector3){cx,       sky_y * 0.5f,  sky_half + cz}, (Vector2){sky_half * 2, sky_y}, sky_wall);
-        DrawPlane((Vector3){-sky_half + cx, sky_y * 0.5f, cz}, (Vector2){sky_half * 2, sky_y}, sky_wall);
-        DrawPlane((Vector3){ sky_half + cx, sky_y * 0.5f, cz}, (Vector2){sky_half * 2, sky_y}, sky_wall);
-        rlEnableBackfaceCulling();
+    /* No skybox — ceiling tiles on open cells and tall solid walls close off the
+     * top of every room, so there is no void to conceal. ClearBackground handles
+     * the background color. */
+
+    /* Per-map palette: set tints before draw_map so walls/floors pick them up. */
+    if (g->map_name[0]) {
+        if (strcmp(g->map_name, "dm_bunker") == 0) {
+            g_map_wall_tint  = (Color){185, 200, 185, 255}; /* military green-grey */
+            g_map_floor_tint = (Color){160, 170, 160, 255};
+            g_map_ceil_tint  = (Color){120, 135, 120, 255};
+        } else if (strcmp(g->map_name, "dm_highrise") == 0) {
+            g_map_wall_tint  = (Color){190, 200, 225, 255}; /* cold urban blue-grey */
+            g_map_floor_tint = (Color){165, 175, 200, 255};
+            g_map_ceil_tint  = (Color){120, 130, 155, 255};
+        } else if (strcmp(g->map_name, "dm_tower") == 0) {
+            g_map_wall_tint  = (Color){225, 210, 185, 255}; /* warm sandstone */
+            g_map_floor_tint = (Color){200, 185, 160, 255};
+            g_map_ceil_tint  = (Color){150, 135, 115, 255};
+        } else if (strcmp(g->map_name, "dm_arena") == 0) {
+            g_map_wall_tint  = (Color){210, 195, 175, 255}; /* desert ochre */
+            g_map_floor_tint = (Color){185, 170, 150, 255};
+            g_map_ceil_tint  = (Color){140, 128, 110, 255};
+        } else {
+            g_map_wall_tint  = (Color){255, 255, 255, 255};
+            g_map_floor_tint = (Color){255, 255, 255, 255};
+            g_map_ceil_tint  = (Color){140, 145, 160, 255};
+        }
     }
 
     draw_map(g->map);
@@ -1061,6 +1406,41 @@ static Vector2 draw_rail_silhouette(int cx, int cy) {
     return (Vector2){(float)cx, (float)(cy + 9)};
 }
 
+static Vector2 draw_machinegun_silhouette(int cx, int cy) {
+    Color body   = (Color){55, 58, 52, 255};
+    Color hl     = (Color){110, 115, 105, 255};
+    Color sh     = (Color){28, 30, 25, 255};
+    Color heat   = (Color){200, 130, 40, 200};
+
+    /* Barrel shroud — vented cylinder look */
+    DrawRectangle(cx - 230, cy + 1,  230, 20, body);
+    DrawRectangle(cx - 230, cy + 1,  230, 3,  hl);
+    DrawRectangle(cx - 230, cy + 18, 230, 3,  sh);
+    /* Vent slots */
+    for (int i = 0; i < 6; i++) {
+        DrawRectangle(cx - 220 + i * 32, cy + 5, 10, 11, (Color){18, 18, 16, 255});
+    }
+
+    /* Heat glow at muzzle */
+    DrawRectangle(cx - 10, cy - 1, 10, 24, (Color){40, 30, 20, 255});
+    DrawRectangle(cx - 8,  cy + 2, 5,  18, heat);
+
+    /* Receiver / body below barrel */
+    DrawRectangle(cx - 190, cy + 21, 150, 26, body);
+    DrawRectangle(cx - 190, cy + 21, 150, 3,  hl);
+
+    /* Ammo box on the left side */
+    DrawRectangle(cx - 170, cy + 44, 45, 30, (Color){70, 65, 45, 255});
+    DrawRectangle(cx - 170, cy + 44, 45, 3,  (Color){110, 100, 65, 255});
+    DrawRectangle(cx - 155, cy + 48, 16, 4,  (Color){220, 200, 80, 180});  /* rounds peek */
+
+    /* Pistol grip */
+    DrawRectangle(cx - 110, cy + 44, 22, 55, (Color){42, 40, 35, 255});
+    DrawRectangle(cx - 110, cy + 44, 22, 3,  (Color){72, 68, 60, 255});
+
+    return (Vector2){(float)cx, (float)(cy + 10)};
+}
+
 static void draw_viewmodel(const Game* g, const OasEntity* me, int sw, int sh) {
     const WeaponDef* w = weapons_get(g, me->weapon);
     if (!w) return;
@@ -1106,6 +1486,7 @@ static void draw_viewmodel(const Game* g, const OasEntity* me, int sw, int sh) {
             case 1:  muzzle = draw_shotgun_silhouette(cx, cy); break;
             case 2:  muzzle = draw_rocket_silhouette(cx, cy); break;
             case 3:  muzzle = draw_rail_silhouette(cx, cy); break;
+            case 4:  muzzle = draw_machinegun_silhouette(cx, cy); break;
             default: muzzle = (Vector2){(float)cx, (float)cy}; break;
         }
     }
@@ -1136,10 +1517,73 @@ void render_hud(const Game* g) {
     const OasEntity* me = (g->local_player_slot >= 0)
         ? game_player_entity((Game*)g, g->local_player_slot) : NULL;
 
+    /* Low-health vignette: red bleed on screen edges below 35 HP. */
+    if (me && me->health > 0 && me->health <= 35) {
+        float danger = 1.0f - (float)me->health / 35.0f;
+        /* Pulse speed increases as health drops */
+        float pulse = 0.55f + 0.45f * sinf((float)GetTime() * (3.0f + danger * 5.0f));
+        unsigned char va = (unsigned char)(danger * pulse * 160.0f);
+        Color vc = {160, 10, 10, va};
+        Color vt = {vc.r, vc.g, vc.b, 0};
+        int vw = sw / 3, vh = sh / 3;
+        DrawRectangleGradientH(0,      0, vw, sh, vc, vt);
+        DrawRectangleGradientH(sw-vw,  0, vw, sh, vt, vc);
+        DrawRectangleGradientV(0,      0, sw, vh, vc, vt);
+        DrawRectangleGradientV(0, sh-vh, sw, vh, vt, vc);
+    }
+
     /* Pain overlay */
     if (g->pain_flash > 0) {
         unsigned char a = (unsigned char)oas_clampf(g->pain_flash / 0.3f * 120.0f, 0, 120);
         DrawRectangle(0, 0, sw, sh, (Color){200, 30, 30, a});
+    }
+
+    /* Directional damage indicator — red arc on screen edge pointing at attacker.
+     * Maps the world-space hit direction to a compass angle relative to player
+     * facing, then draws a red wedge on the corresponding screen edge. */
+    if (me && g->last_hit_timer > 0) {
+        float fade = g->last_hit_timer / 0.8f;
+        unsigned char da = (unsigned char)(200.0f * fade);
+
+        /* Player facing in XZ */
+        float pfy = cosf(me->yaw), pfx = -sinf(me->yaw);  /* forward in world XZ */
+        float prx =  pfy, prz = -pfx;   /* right = rotate fwd 90° */
+
+        /* Project hit_dir onto forward and right */
+        float dot_f = g->last_hit_dir.x * pfx + g->last_hit_dir.y * pfy;
+        float dot_r = g->last_hit_dir.x * prx + g->last_hit_dir.y * prz;
+
+        /* Angle of hit relative to player facing (0=front, pi=back) */
+        float angle = atan2f(dot_r, dot_f);   /* screen angle: 0=top, pi/2=right */
+
+        /* Arc center on screen edge in hit direction */
+        int cx = sw / 2 + (int)(sinf(angle) * (float)(sw / 2 - 90));
+        int cy = sh / 2 - (int)(cosf(angle) * (float)(sh / 2 - 90));
+
+        /* Draw a thick red arc: several overlapping rectangles forming a wedge */
+        int arc_size = 80;
+        for (int r = 14; r >= 0; r--) {
+            unsigned char aa = (unsigned char)(da * (1.0f - (float)r / 14.0f));
+            DrawCircle(cx, cy, (float)(arc_size - r * 3), (Color){220, 30, 30, aa});
+        }
+    }
+
+    /* Quad Damage active: electric blue vignette edges + "QUAD x4" label */
+    if (g->local_player_slot >= 0 && g->quad_time[g->local_player_slot] > 0.0f) {
+        float qt = g->quad_time[g->local_player_slot];
+        float pulse = 0.6f + 0.4f * sinf((float)GetTime() * 6.0f);
+        /* Low < 5s: flash to warn expiry */
+        if (qt < 5.0f) pulse = (sinf((float)GetTime() * 12.0f) > 0.0f) ? 1.0f : 0.3f;
+        unsigned char qa = (unsigned char)(80.0f * pulse);
+        /* Blue edge vignette — four thin rectangles */
+        DrawRectangle(0,      0,      sw, 6,  (Color){80, 160, 255, qa});
+        DrawRectangle(0,      sh - 6, sw, 6,  (Color){80, 160, 255, qa});
+        DrawRectangle(0,      0,      6,  sh, (Color){80, 160, 255, qa});
+        DrawRectangle(sw - 6, 0,      6,  sh, (Color){80, 160, 255, qa});
+        /* Label */
+        const char* ql = TextFormat("QUAD x4  %.0fs", qt);
+        int qw = MeasureText(ql, 22);
+        DrawText(ql, sw / 2 - qw / 2, 30, 22, (Color){80, 200, 255, (unsigned char)(200 * pulse)});
     }
 
     /* Rail discharge flash — blue-white screen tint so the shot reads in first person */
@@ -1152,28 +1596,72 @@ void render_hud(const Game* g) {
     /* Viewmodel */
     if (me && !(me->flags & EF_DEAD)) draw_viewmodel(g, me, sw, sh);
 
-    /* Crosshair */
-    Color cross = (Color){255, 255, 255, 220};
-    if (g->hit_flash > 0) cross = (Color){255, 80, 80, 255};
-    DrawLine(sw/2 - 10, sh/2, sw/2 - 3, sh/2, cross);
-    DrawLine(sw/2 + 3,  sh/2, sw/2 + 10, sh/2, cross);
-    DrawLine(sw/2, sh/2 - 10, sw/2, sh/2 - 3,  cross);
-    DrawLine(sw/2, sh/2 + 3,  sw/2, sh/2 + 10, cross);
+    /* Crosshair — gap widens with speed, firing, and hit confirmation */
+    {
+        Color cross = (Color){255, 255, 255, 200};
+        int gap = 4;
+        int arm = 8;
+        if (me && !(me->flags & EF_DEAD)) {
+            /* Movement spread */
+            float hspd = sqrtf(me->vel.x * me->vel.x + me->vel.z * me->vel.z);
+            int spd_gap = (int)(hspd * 1.8f);
+            if (spd_gap > 14) spd_gap = 14;
+            gap += spd_gap;
+            /* Recoil spread — expands on fire, decays with fire_anim */
+            if (me->fire_anim > 0) {
+                float fa = me->fire_anim / 0.14f;  /* 0..1 normalized */
+                if (fa > 1.0f) fa = 1.0f;
+                gap += (int)(fa * 10.0f);
+            }
+        }
+        /* Hit flash: turn red and briefly thicken arms */
+        if (g->hit_flash > 0) {
+            float hf = g->hit_flash / 0.15f;
+            cross = (Color){255, (unsigned char)(80 + 120 * (1.0f - hf)), 80, 255};
+            gap += (int)(hf * 4.0f);
+            arm += (int)(hf * 3.0f);
+        }
+        DrawLine(sw/2 - gap - arm, sh/2, sw/2 - gap, sh/2, cross);
+        DrawLine(sw/2 + gap,       sh/2, sw/2 + gap + arm, sh/2, cross);
+        DrawLine(sw/2, sh/2 - gap - arm, sw/2, sh/2 - gap,       cross);
+        DrawLine(sw/2, sh/2 + gap,       sw/2, sh/2 + gap + arm, cross);
+    }
 
-    /* Stats (bottom left) */
+    /* Stats (bottom left) — progress bars + numeric values */
     if (me) {
-        int y = sh - 58;
-        /* Health */
-        Color hpc = me->health > 50 ? (Color){80, 220, 80, 255}
-                : me->health > 25 ? (Color){250, 200, 50, 255}
-                : (Color){250, 60, 60, 255};
-        DrawRectangle(20, y, 180, 38, (Color){0, 0, 0, 140});
-        DrawRectangleLines(20, y, 180, 38, (Color){255, 255, 255, 50});
-        DrawText(TextFormat("%d", me->health > 0 ? me->health : 0), 32, y + 4, 32, hpc);
-        DrawText("HP", 100, y + 12, 20, (Color){200, 200, 200, 200});
-        /* Armor */
-        DrawText(TextFormat("%d", me->armor), 140, y + 4, 32, (Color){120, 200, 255, 255});
-        DrawText("AR", 200, y + 12, 20, (Color){200, 200, 200, 200});
+        int bx = 16, by = sh - 76;
+        int bw = 200, bh = 20;
+        int hp  = me->health > 0 ? me->health : 0;
+        int ar  = me->armor;
+
+        /* Background panel */
+        DrawRectangle(bx - 4, by - 4, bw + 8, bh * 2 + 36, (Color){0, 0, 0, 150});
+        DrawRectangleLines(bx - 4, by - 4, bw + 8, bh * 2 + 36, (Color){255, 255, 255, 30});
+
+        /* Health bar */
+        Color hpc = hp > 50 ? (Color){60, 210, 70, 255}
+                  : hp > 25 ? (Color){240, 190, 40, 255}
+                  :           (Color){230, 50,  50, 255};
+        int hp_fill = (int)(bw * oas_clampf((float)hp / 100.0f, 0, 1));
+        /* Over-100 HP (Mega Health) bar extends in brighter green */
+        int mh_fill = 0;
+        if (hp > 100) {
+            hp_fill = bw;
+            mh_fill = (int)(bw * oas_clampf((float)(hp - 100) / 50.0f, 0, 1));
+        }
+        DrawRectangle(bx, by, bw, bh, (Color){20, 20, 20, 200});
+        DrawRectangle(bx, by, hp_fill, bh, hpc);
+        if (mh_fill > 0)
+            DrawRectangle(bx, by, mh_fill, bh, (Color){80, 255, 160, 200});
+        DrawRectangleLines(bx, by, bw, bh, (Color){255, 255, 255, 60});
+        DrawText(TextFormat("HP %d", hp), bx + 4, by + 2, 16, WHITE);
+
+        /* Armor bar */
+        int ar_fill = (int)(bw * oas_clampf((float)ar / 100.0f, 0, 1));
+        DrawRectangle(bx, by + bh + 6, bw, bh, (Color){20, 20, 20, 200});
+        DrawRectangle(bx, by + bh + 6, ar_fill, bh, (Color){80, 160, 240, 255});
+        DrawRectangleLines(bx, by + bh + 6, bw, bh, (Color){255, 255, 255, 60});
+        DrawText(TextFormat("AR %d", ar), bx + 4, by + bh + 8, 16, WHITE);
 
         /* Weapon + ammo (bottom right) */
         const WeaponDef* w = weapons_get(g, me->weapon);
@@ -1305,7 +1793,6 @@ void render_hud(const Game* g) {
     const char* mode_label = "ARENA";
     if      (g->mode == OAS_MODE_TDM) mode_label = "TEAM DEATHMATCH";
     else if (g->mode == OAS_MODE_CTF) mode_label = "CAPTURE THE FLAG";
-    else if (g->mode == OAS_MODE_TACTICAL) mode_label = "TACTICAL";
     else if (g->mode == OAS_MODE_SANDBOX) mode_label = "SANDBOX";
     /* Time remaining if time_limit is set, else just frag-limit */
     if (g->time_limit > 0.0f) {
@@ -1321,9 +1808,9 @@ void render_hud(const Game* g) {
                  sw/2 - 100, sh - 22, 16, (Color){180, 180, 200, 200});
     }
 
-    /* Kill confirmation + streak label */
+    /* Kill confirmation + streak label — pops in on first frame, fades out */
     if (g->kill_confirm_timer > 0) {
-        float t = g->kill_confirm_timer / 0.6f;
+        float t = g->kill_confirm_timer / 0.6f;  /* 1→0 over lifetime */
         unsigned char a = (unsigned char)(255.0f * t);
         const char* msg;
         switch (g->kill_streak_count) {
@@ -1333,9 +1820,42 @@ void render_hud(const Game* g) {
             case 4:  msg = "ULTRA KILL!";   break;
             default: msg = "MONSTER KILL!"; break;
         }
-        int kw = MeasureText(msg, 36);
-        int ky = sh / 2 - 130;
-        DrawText(msg, sw/2 - kw/2, ky, 36, (Color){255, 220, 80, a});
+        /* Scale: starts at 1.5× on kill (t≈1), settles to 1.0× quickly */
+        float scale = 1.0f + 0.5f * t * t;
+        int fs = (int)(36.0f * scale);
+        if (fs < 12) fs = 12;
+        int kw = MeasureText(msg, fs);
+        int ky = sh / 2 - 130 - (int)((scale - 1.0f) * 20.0f);
+        DrawText(msg, sw/2 - kw/2, ky, fs, (Color){255, 220, 80, a});
+    }
+
+    /* Large announcer text — FIRST BLOOD, KILLING SPREE, DOUBLE KILL, FIGHT! etc. */
+    if (g->announcer_timer > 0) {
+        float at = g->announcer_timer / 2.5f;  /* 1.0 → 0.0 over lifetime */
+        unsigned char alpha;
+        float scale;
+        if (at > 0.9f) {
+            /* pop-in: first 0.25 s — scales 1.5→1.0, fades in */
+            float k = (1.0f - at) / 0.1f;
+            scale = 1.5f - 0.5f * k;
+            alpha = (unsigned char)(255.0f * k);
+        } else if (at > 0.2f) {
+            scale = 1.0f;
+            alpha = 255;
+        } else {
+            /* fade-out: last 0.5 s */
+            scale = 1.0f;
+            alpha = (unsigned char)(255.0f * (at / 0.2f));
+        }
+        int fs = (int)(64.0f * scale);
+        if (fs < 12) fs = 12;
+        int aw = MeasureText(g->announcer_text, fs);
+        int ay = sh / 3 - fs / 2;
+        Color ac = g->announcer_color;
+        ac.a = alpha;
+        /* Drop shadow */
+        DrawText(g->announcer_text, sw/2 - aw/2 + 2, ay + 2, fs, (Color){0, 0, 0, alpha / 2});
+        DrawText(g->announcer_text, sw/2 - aw/2, ay, fs, ac);
     }
 
     /* Floating damage numbers */
@@ -1495,10 +2015,11 @@ void render_hud(const Game* g) {
         int hw = MeasureText(headline, font_size);
         DrawText(headline, sw/2 - hw/2, sh/2 - 180, font_size, hl_col);
 
-        /* "Final Scores" panel */
-        int px = sw/2 - 220, py = sh/2 - 70;
-        DrawRectangle(px, py, 440, 240, (Color){20, 20, 30, (unsigned char)(220 * a_fade)});
-        DrawRectangleLines(px, py, 440, 240, (Color){120, 120, 140, (unsigned char)(200 * a_fade)});
+        /* "Final Scores" panel — tall enough for header, all players, countdown, buttons */
+        int px = sw/2 - 240, py = sh/2 - 120;
+        int panel_h = 330;
+        DrawRectangle(px, py, 480, panel_h, (Color){20, 20, 30, (unsigned char)(220 * a_fade)});
+        DrawRectangleLines(px, py, 480, panel_h, (Color){120, 120, 140, (unsigned char)(200 * a_fade)});
         DrawText("FINAL SCORES", px + 16, py + 12, 20, (Color){255, 220, 80, 255});
 
         int row_y = py + 48;
@@ -1524,9 +2045,16 @@ void render_hud(const Game* g) {
                 row_y += 18;
             }
         } else {
-            /* FFA: sort by score (simple selection-like display — find best remaining each row) */
+            /* FFA: header row */
+            DrawText("#",    px + 20,  row_y, 14, (Color){180,180,200,200});
+            DrawText("Name", px + 44,  row_y, 14, (Color){180,180,200,200});
+            DrawText("K",    px + 310, row_y, 14, (Color){180,180,200,200});
+            DrawText("D",    px + 355, row_y, 14, (Color){180,180,200,200});
+            DrawText("K/D",  px + 395, row_y, 14, (Color){180,180,200,200});
+            row_y += 20;
+
             bool shown[OAS_MAX_PLAYERS] = {0};
-            for (int rank = 0; rank < OAS_MAX_PLAYERS && row_y < py + 220; rank++) {
+            for (int rank = 0; rank < OAS_MAX_PLAYERS && row_y < py + 230; rank++) {
                 int best = -1, best_s = -99999;
                 for (int i = 0; i < OAS_MAX_PLAYERS; i++) {
                     if (shown[i] || !g->player_connected[i]) continue;
@@ -1536,28 +2064,31 @@ void render_hud(const Game* g) {
                 shown[best] = true;
                 Color c = (rank == 0) ? (Color){255, 220, 80, 255} : WHITE;
                 if (best == g->local_player_slot) c = (Color){100, 255, 150, 255};
-                DrawText(TextFormat("%d. %-18s %3d", rank + 1, g->player_names[best], best_s),
-                         px + 20, row_y, 18, c);
-                row_y += 24;
+                int kills  = g->score[best]  > 0 ? g->score[best]  : 0;
+                int deaths = g->deaths[best] > 0 ? g->deaths[best] : 0;
+                float kd = deaths > 0 ? (float)kills / (float)deaths : (float)kills;
+                DrawText(TextFormat("%d", rank + 1),          px + 20,  row_y, 16, c);
+                DrawText(g->player_names[best],               px + 44,  row_y, 16, c);
+                DrawText(TextFormat("%d",  kills),            px + 310, row_y, 16, c);
+                DrawText(TextFormat("%d",  deaths),           px + 355, row_y, 16, c);
+                DrawText(TextFormat("%.2f", kd),              px + 390, row_y, 16, c);
+                row_y += 22;
             }
         }
 
-        /* Hint: show countdown and next map */
+        /* Countdown and next map */
         float remaining = 8.0f - g->match_end_timer;
         if (remaining < 0) remaining = 0;
         char hint[128];
-        /* Determine which map is next */
         const char* next_map_hint = g->map_name;
         if (g->matches_on_map + 1 >= OAS_MATCHES_PER_MAP) {
-            /* Look up next map in rotation */
-            static const char* ffa_rot[] = { "dm_highrise", "dm_tower", "dm_arena", "dm_vertigo", NULL };
-            static const char* tdm_rot[] = { "dm_highrise", "dm_tower", "dm_arena", "dm_vertigo", NULL };
+            static const char* ffa_rot[] = { "dm_highrise", "dm_bunker", "dm_tower", "dm_arena", "dm_vertigo", NULL };
+            static const char* tdm_rot[] = { "dm_highrise", "dm_bunker", "dm_tower", "dm_arena", "dm_vertigo", NULL };
             static const char* ctf_rot[] = { "ctf_twin", NULL };
             const char* const* rot = ffa_rot;
             if (g->mode == OAS_MODE_TDM) rot = tdm_rot;
             else if (g->mode == OAS_MODE_CTF) rot = ctf_rot;
-            int n = 0;
-            while (rot[n]) n++;
+            int n = 0; while (rot[n]) n++;
             if (n > 1) {
                 int idx = 0;
                 for (int i = 0; i < n; i++) {
@@ -1567,19 +2098,35 @@ void render_hud(const Game* g) {
             }
         }
         if (g->matches_on_map + 1 >= OAS_MATCHES_PER_MAP && strcmp(next_map_hint, g->map_name) != 0) {
-            snprintf(hint, sizeof(hint), "Next map: %s · Starting in %d...",
+            snprintf(hint, sizeof(hint), "Next map: %s  ·  auto-starts in %d",
                      next_map_hint, (int)remaining + 1);
         } else {
-            snprintf(hint, sizeof(hint), "Next round in %d...", (int)remaining + 1);
+            snprintf(hint, sizeof(hint), "Next round in %d", (int)remaining + 1);
         }
         int hw2 = MeasureText(hint, 18);
-        DrawText(hint, sw/2 - hw2/2, sh/2 + 200, 18,
+        DrawText(hint, sw/2 - hw2/2, py + 260, 18,
                  (Color){200, 200, 220, (unsigned char)(200 * a_fade)});
 
-        const char* skip_hint = "(Press ESC to return to main menu)";
-        int sh_w = MeasureText(skip_hint, 14);
-        DrawText(skip_hint, sw/2 - sh_w/2, sh/2 + 230, 14,
-                 (Color){140, 140, 160, (unsigned char)(180 * a_fade)});
+        /* Button row */
+        int btn_y = py + 290;
+        unsigned char ba = (unsigned char)(220 * a_fade);
+        const char* play_lbl = "[ENTER]  Play Again";
+        const char* menu_lbl = "[ESC]  Main Menu";
+        int pw = MeasureText(play_lbl, 18), mw2 = MeasureText(menu_lbl, 18);
+        DrawText(play_lbl, sw/2 - pw - 30, btn_y, 18, (Color){100, 230, 100, ba});
+        DrawText(menu_lbl, sw/2 + 30,      btn_y, 18, (Color){220, 180, 100, ba});
+        (void)mw2;
+    }
+    /* Script HUD overlay — scripts may draw custom widgets on top */
+    script_on_hud_draw((Game*)g, sw, sh, g->local_player_slot);
+
+    /* Flush any pending event screenshot — called last so HUD is in the image */
+    {
+        char ss_path[256];
+        if (log_screenshot_consume(ss_path, sizeof(ss_path))) {
+            TakeScreenshot(ss_path);
+            LOG_I("[capture] %s", ss_path);
+        }
     }
 }
 
@@ -1597,7 +2144,6 @@ void render_scoreboard(const Game* g) {
     const char* mode_label = "ARENA";
     if      (g->mode == OAS_MODE_TDM) mode_label = "TEAM DEATHMATCH";
     else if (g->mode == OAS_MODE_CTF) mode_label = "CAPTURE THE FLAG";
-    else if (g->mode == OAS_MODE_TACTICAL) mode_label = "TACTICAL";
     else if (g->mode == OAS_MODE_SANDBOX) mode_label = "SANDBOX";
 
     char title[128];
@@ -1732,8 +2278,8 @@ void render_debug_overlay(const Game* g, float mouse_dx, float mouse_dy) {
                      me->pitch, me->pitch * 57.29578f);
             DBG_LINE("HP: %d  Armor: %d  Weapon: %d  Flags: 0x%04X",
                      me->health, me->armor, me->weapon, me->flags);
-            DBG_LINE("Ammo: pistol=%d shells=%d rockets=%d rails=%d",
-                     me->ammo[0], me->ammo[1], me->ammo[2], me->ammo[3]);
+            DBG_LINE("Ammo: pistol=%d shells=%d rockets=%d rails=%d mg=%d",
+                     me->ammo[0], me->ammo[1], me->ammo[2], me->ammo[3], me->ammo[4]);
             DBG_LINE("OnGround: %s  Spawn protect: %.2f",
                      (me->flags & EF_ON_GROUND) ? "Y" : "N",
                      me->spawn_protect);

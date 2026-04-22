@@ -21,6 +21,12 @@ typedef enum {
     SND_DOUBLE_JUMP,
     SND_FOOTSTEP,       /* boot-on-concrete thud */
     SND_WEAPON_SWITCH,  /* mechanical click on weapon change */
+    SND_MACHINEGUN,     /* rapid metallic crack */
+    SND_QUAD_PICKUP,    /* rising electrical whine — power surge */
+    SND_MEGA_PICKUP,    /* deep resonant pulse — health surge */
+    SND_KILL_CONFIRM,   /* clean high-pitched ding — you scored a kill */
+    SND_ANNOUNCER,      /* mid-tier announcement: spree, double-kill (quad whine placeholder) */
+    SND_ANNOUNCER_BIG,  /* major announcement: GODLIKE, FIGHT! (mega pulse placeholder) */
     SND_COUNT
 } SoundId;
 

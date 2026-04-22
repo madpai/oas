@@ -408,6 +408,11 @@ void net_client_poll(Game* g) {
                     }
                     LOG_I("[net] welcomed as slot %d on map %s", g_cli.assigned_slot, mapname);
                 } else if (msg == MSG_SNAPSHOT) {
+                    /* Listen-server hosts run the authoritative simulation
+                     * directly — applying a stale snapshot would overwrite
+                     * fresh game state (e.g. clear EF_DEAD the tick a player
+                     * dies, causing a second kill event next tick). */
+                    if (g->is_host) { enet_packet_destroy(ev.packet); break; }
                     uint32_t tick = r_u32(&r);
                     (void)tick;
                     uint16_t n = r_u16(&r);

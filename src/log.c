@@ -4,8 +4,11 @@
 #include <stdarg.h>
 #include <string.h>
 #include <time.h>
+#include <sys/stat.h>
 
 static FILE*    g_file = NULL;
+static char     g_screenshot_path[256];
+static bool     g_screenshot_queued = false;
 static LogLevel g_file_level   = LL_DEBUG;
 static LogLevel g_stderr_level = LL_INFO;
 
@@ -25,8 +28,40 @@ static const char* level_name(LogLevel l) {
     return "?????";
 }
 
+void log_screenshot_request(const char* suffix) {
+    if (g_screenshot_queued) return;  /* one pending at a time */
+    /* Ensure logs/ directory exists */
+    mkdir("logs", 0755);
+    /* Build timestamp prefix */
+    time_t t = time(NULL);
+    struct tm* lt = localtime(&t);
+    char ts[16];
+    strftime(ts, sizeof(ts), "%H%M%S", lt);
+    /* Sanitize suffix: keep alphanumeric, replace anything else with _ */
+    char safe[128];
+    int j = 0;
+    for (int i = 0; suffix[i] && j < 127; i++) {
+        char c = suffix[i];
+        safe[j++] = ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                     (c >= '0' && c <= '9') || c == '-') ? c : '_';
+    }
+    safe[j] = '\0';
+    snprintf(g_screenshot_path, sizeof(g_screenshot_path),
+             "logs/ss_%s_%s.png", ts, safe);
+    g_screenshot_queued = true;
+}
+
+bool log_screenshot_consume(char* out, int max) {
+    if (!g_screenshot_queued) return false;
+    g_screenshot_queued = false;
+    strncpy(out, g_screenshot_path, (size_t)(max - 1));
+    out[max - 1] = '\0';
+    return true;
+}
+
 void log_init(const char* path) {
     if (g_file) { fclose(g_file); g_file = NULL; }
+    mkdir("logs", 0755);  /* ensure log dir exists */
     if (path) {
         g_file = fopen(path, "w");   /* truncate on open — keep runs distinct */
         if (g_file) {

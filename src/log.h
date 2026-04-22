@@ -34,6 +34,18 @@ int         log_ring_count(void);
 #define LOG_W(...) log_msg(LL_WARN,  __VA_ARGS__)
 #define LOG_E(...) log_msg(LL_ERROR, __VA_ARGS__)
 
+/* Structured gameplay event — always INFO, prefixed [EVENT] for easy grep */
+#define LOG_EVENT(...) log_msg(LL_INFO, "[EVENT] " __VA_ARGS__)
+
+/* Queue a screenshot to be saved at the next rendered frame.
+ * suffix is embedded in the filename: logs/ss_HHMMSS_<suffix>.png
+ * Only one screenshot can be pending at a time; extras are dropped. */
+void log_screenshot_request(const char* suffix);
+
+/* Called once per frame by the renderer. If a screenshot was queued,
+ * writes the full path to out (max bytes) and returns true; clears the queue. */
+bool log_screenshot_consume(char* out, int max);
+
 /* Assert with logging. On failure, logs and calls abort(). */
 #define OAS_ASSERT(cond, ...) do { \
     if (!(cond)) { \

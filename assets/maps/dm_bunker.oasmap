@@ -1,0 +1,72 @@
+# dm_bunker — underground military facility
+# 20x20 cross-shaped layout: central atrium + 4 cardinal rooms + connecting arms
+# Promotes close-medium range combat (shotgun, MG, rockets)
+# Cell size 2m = 40x40m total
+
+size 20 20
+cellsize 2.0
+
+grid
+####################
+######........######
+######........######
+######........######
+######........######
+########....########
+#....###....###....#
+#....##......##....#
+#.......#..#.......#
+#.......#**#.......#
+#.......#**#.......#
+#.......#..#.......#
+#....##......##....#
+#....###....###....#
+########....########
+######........######
+######........######
+######........######
+######........######
+####################
+
+# Player spawns — spread across all rooms (world coordinates = cell * 2 + 1)
+# Atrium (rows 7-12, cols 7-12 → world x=15-25, z=15-25)
+# Safe positions avoid solid pillar cells at x=17/23 × z=17/23
+spawn player 19 19  0.75 0 0
+spawn player 21 21 -2.40 0 0
+spawn player 15 19  1.57 0 0
+spawn player 25 21 -1.57 0 0
+# North room (rows 1-4, cols 6-13 → world x=13-27, z=3-9)
+spawn player 19  5  3.14 0 0
+spawn player 21  7  2.00 0 0
+# South room (rows 15-18, cols 6-13 → world z=31-37)
+spawn player 19 35  0.00 0 0
+spawn player 21 33 -2.00 0 0
+# West room (rows 6-13, cols 1-4 → world x=3-9, z=13-27)
+spawn player  5 19  1.57 0 0
+spawn player  7 21  1.00 0 0
+# East room (rows 6-13, cols 15-18 → world x=31-37, z=13-27)
+spawn player 35 19 -1.57 0 0
+spawn player 33 17 -1.00 0 0
+
+# Pickups
+# Armor — dead center of atrium
+spawn pickup 20 20 0.0 0 1
+# Health — north and south rooms
+spawn pickup 19  4 0.0 0 2
+spawn pickup 19 36 0.0 0 2
+# Rockets — west and east side rooms
+spawn pickup  5 17 0.0 0 3
+spawn pickup 35 23 0.0 0 3
+# Rail — far ends of north/south rooms (reward deep map control)
+spawn pickup 15  4 0.0 0 4
+spawn pickup 25 36 0.0 0 4
+# Shells — connecting arm junctions
+spawn pickup 19 13 0.0 0 5
+spawn pickup 19 27 0.0 0 5
+# MG ammo — west/east room far corners
+spawn pickup  4 23 0.0 0 6
+spawn pickup 36 17 0.0 0 6
+# Quad Damage — west arm entry to atrium (visible, contested)
+spawn pickup 14 20 0.0 0 7
+# Mega Health — north arm entry to atrium (visible from 2 directions)
+spawn pickup 19 15 0.0 0 8

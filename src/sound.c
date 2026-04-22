@@ -41,6 +41,11 @@ static const char* SND_PATHS[SND_COUNT] = {
     [SND_DOUBLE_JUMP]    = "assets/sounds/double_jump.wav",
     [SND_FOOTSTEP]       = "assets/sounds/footstep.wav",
     [SND_WEAPON_SWITCH]  = "assets/sounds/weapon_switch.wav",
+    [SND_MACHINEGUN]     = "assets/sounds/machinegun.wav",
+    [SND_QUAD_PICKUP]    = "assets/sounds/quad_pickup.wav",
+    [SND_MEGA_PICKUP]    = "assets/sounds/mega_pickup.wav",
+    [SND_ANNOUNCER]      = "assets/sounds/quad_pickup.wav",
+    [SND_ANNOUNCER_BIG]  = "assets/sounds/mega_pickup.wav",
 };
 
 /* ============================================================
@@ -475,6 +480,150 @@ static Wave synth_weapon_switch(void) {
     return w;
 }
 
+/* ----- Quad Damage pickup: rising electrical surge, ~1.2s.
+ * A fast rising pitch sweep (100→3000 Hz) plus crackling arc noise to sell
+ * the "massive power injection" feel.  Fades out with a brief sustain ring. */
+static Wave synth_quad_pickup(void) {
+    int n = (int)(SR * 1.2f);
+    float* buf = RL_CALLOC(n, sizeof(float));
+    float phase = 0;
+    float lp = 0;
+    for (int i = 0; i < n; i++) {
+        float t = (float)i / SR;
+        /* Exponential pitch sweep: 100 Hz → 3000 Hz over 0.7s, then hold */
+        float sweep_t = t < 0.7f ? t / 0.7f : 1.0f;
+        float freq = 100.0f + (3000.0f - 100.0f) * sweep_t * sweep_t;
+        phase += freq / SR;
+        float sine = sinf(phase * 6.2831853f);
+        /* Env: fast attack, sustain through sweep, fade at end */
+        float env;
+        if      (t < 0.02f) env = t / 0.02f;
+        else if (t < 0.9f)  env = 1.0f;
+        else                env = 1.0f - (t - 0.9f) / 0.3f;
+        /* Crackling arc noise layered in */
+        float noise = (rnd01() - 0.5f) * 2.0f;
+        lp = lp * 0.7f + noise * 0.3f;
+        float arc = (sweep_t < 0.8f) ? lp * 0.35f * (1.0f - sweep_t * 0.5f) : 0;
+        buf[i] = (sine * 0.55f + arc) * env * 0.9f;
+    }
+    /* Soft clip */
+    for (int i = 0; i < n; i++) {
+        float s = buf[i];
+        if (s >  1.0f) s = 0.9f + tanhf((s - 0.9f) * 2.0f) * 0.1f;
+        if (s < -1.0f) s = -0.9f + tanhf((s + 0.9f) * 2.0f) * 0.1f;
+        buf[i] = s;
+    }
+    Wave w = wave_from_samples(buf, n);
+    RL_FREE(buf);
+    return w;
+}
+
+/* ----- Mega Health pickup: deep resonant healing pulse, ~0.9s.
+ * Low-frequency sine burst (80 Hz) with harmonic overtones and a soft
+ * "body fill" sensation — warm, rich, unmistakably positive. */
+static Wave synth_mega_pickup(void) {
+    int n = (int)(SR * 0.9f);
+    float* buf = RL_CALLOC(n, sizeof(float));
+    float ph1 = 0, ph2 = 0, ph3 = 0;
+    for (int i = 0; i < n; i++) {
+        float t = (float)i / SR;
+        float env;
+        if      (t < 0.04f) env = t / 0.04f;
+        else if (t < 0.45f) env = 1.0f;
+        else                env = 1.0f - (t - 0.45f) / 0.45f;
+        ph1 += 80.0f / SR;
+        ph2 += 160.0f / SR;
+        ph3 += 320.0f / SR;
+        float sig = sinf(ph1 * 6.2831853f) * 0.55f
+                  + sinf(ph2 * 6.2831853f) * 0.28f
+                  + sinf(ph3 * 6.2831853f) * 0.12f;
+        /* Gentle shimmer: amplitude modulation at 6 Hz */
+        float shimmer = 0.88f + 0.12f * sinf(t * 6.0f * 6.2831853f);
+        buf[i] = sig * env * shimmer * 0.85f;
+    }
+    Wave w = wave_from_samples(buf, n);
+    RL_FREE(buf);
+    return w;
+}
+
+/* ----- Kill confirm: clean bell-like ding — two stacked sine partials,
+ * fast attack and medium decay (~180ms).  Should be immediately distinct
+ * from the hit sound (which is a square-wave buzz). */
+static Wave synth_kill_confirm(void) {
+    float dur = 0.18f;
+    int n = (int)(SR * dur);
+    float* buf = RL_CALLOC(n, sizeof(float));
+    float ph1 = 0, ph2 = 0;
+    for (int i = 0; i < n; i++) {
+        float t = (float)i / SR;
+        float env = (t < 0.004f) ? (t / 0.004f)
+                                 : expf(-t * 14.0f);
+        ph1 += 1480.0f / SR;   /* fundamental — bright C */
+        ph2 += 2220.0f / SR;   /* perfect fifth up */
+        float sig = sinf(ph1 * 6.2831853f) * 0.65f
+                  + sinf(ph2 * 6.2831853f) * 0.35f;
+        buf[i] = sig * env * 0.9f;
+    }
+    Wave w = wave_from_samples(buf, n);
+    RL_FREE(buf);
+    return w;
+}
+
+/* ----- Machinegun: rapid metallic crack, ~65ms.
+ * Short bright noise burst (the crack) layered with a 1400Hz damped ring
+ * (bolt/receiver rattle) and a quick low thump (gas pressure).  Fast attack
+ * so rapid-fire shots stay crisp and distinct rather than blurring together. */
+static Wave synth_machinegun(void) {
+    int n = (int)(SR * 0.065f);
+    float* buf = RL_CALLOC(n, sizeof(float));
+
+    /* Layer 1: bright crack (0-10ms) — high-frequency noise burst */
+    float lp_hi = 0;
+    int crack_n = (int)(SR * 0.010f);
+    for (int i = 0; i < crack_n; i++) {
+        float t = (float)i / SR;
+        float env = (t < 0.001f) ? t / 0.001f : expf(-(t - 0.001f) * 220.0f);
+        float noise = (rnd01() - 0.5f) * 2.0f;
+        lp_hi = lp_hi * 0.35f + noise * 0.65f;   /* highpass-like: minimal smoothing */
+        buf[i] += lp_hi * env * 0.85f;
+    }
+
+    /* Layer 2: mid thump (2-30ms) — lowpassed noise for pressure body */
+    float lp_lo = 0;
+    int thump_start = (int)(SR * 0.002f);
+    int thump_n = (int)(SR * 0.030f);
+    for (int i = 0; i < thump_n; i++) {
+        float t = (float)i / SR;
+        float env = (t < 0.003f) ? t / 0.003f : expf(-(t - 0.003f) * 55.0f);
+        float noise = (rnd01() - 0.5f) * 2.0f;
+        lp_lo = lp_lo * 0.88f + noise * 0.12f;
+        if (thump_start + i < n) buf[thump_start + i] += lp_lo * env * 0.70f;
+    }
+
+    /* Layer 3: metallic ring (8-65ms) — damped 1400Hz sine for bolt character */
+    float phase = 0;
+    int ring_start = (int)(SR * 0.008f);
+    int ring_n = n - ring_start;
+    for (int i = 0; i < ring_n; i++) {
+        float t = (float)i / SR;
+        float env = expf(-t * 70.0f);
+        phase += 1400.0f / SR;
+        if (ring_start + i < n) buf[ring_start + i] += sinf(phase * 6.2831853f) * env * 0.30f;
+    }
+
+    /* Soft clip */
+    for (int i = 0; i < n; i++) {
+        float s = buf[i];
+        if (s >  0.9f) s = 0.9f + tanhf((s - 0.9f) * 2.0f) * 0.1f;
+        if (s < -0.9f) s = -0.9f + tanhf((s + 0.9f) * 2.0f) * 0.1f;
+        buf[i] = s * 0.88f;
+    }
+
+    Wave w = wave_from_samples(buf, n);
+    RL_FREE(buf);
+    return w;
+}
+
 /* ----- Ambient music: dark industrial drone loop (~8 seconds) ----- */
 static Wave synth_ambient_music(void) {
     int n = SR * 8;
@@ -602,6 +751,10 @@ static Wave synth_for(SoundId id) {
         case SND_DOUBLE_JUMP:    return synth_double_jump();
         case SND_FOOTSTEP:       return synth_footstep();
         case SND_WEAPON_SWITCH:  return synth_weapon_switch();
+        case SND_MACHINEGUN:     return synth_machinegun();
+        case SND_QUAD_PICKUP:    return synth_quad_pickup();
+        case SND_MEGA_PICKUP:    return synth_mega_pickup();
+        case SND_KILL_CONFIRM:   return synth_kill_confirm();
         default:                 return (Wave){0};
     }
 }

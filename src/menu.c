@@ -7,23 +7,69 @@
 static MenuScreen current_screen;
 static int selected;
 
-/* Config values across screens */
-static OasGamemode sel_mode;
+/* Config values across screens. sel_mode_disp is a display index (0..DISPLAY_MODE_COUNT-1)
+ * which may exceed OAS_MODE_COUNT when "Horde" is selected. */
+static int sel_mode_disp;
 static int sel_map;
 static int sel_bots;
 static char host_ip[64];
 static int  host_ip_cursor;
 static int  sel_port;
 
-static const char* MODE_NAMES[OAS_MODE_COUNT] = {
+/* One extra display mode beyond OAS_MODE_COUNT: "Horde" maps to SANDBOX + horde.lua */
+#define DISPLAY_MODE_COUNT (OAS_MODE_COUNT + 1)
+#define DISPLAY_MODE_HORDE OAS_MODE_COUNT
+static const char* MODE_NAMES[DISPLAY_MODE_COUNT] = {
     "Free-For-All",
     "Team Deathmatch",
     "Capture The Flag",
-    "Tactical",
-    "Sandbox"
+    "Sandbox",
+    "Horde (wave survival)"
 };
-static const char* MAP_NAMES[] = { "dm_highrise", "dm_tower", "dm_arena", "dm_vertigo", "ctf_twin", "sandbox_flat" };
-#define MAP_COUNT 6
+
+static int sel_difficulty = 1;  /* 0=Easy 1=Medium 2=Hard */
+static int sel_frag_idx   = 3;  /* index into frag_options[] */
+static const int  frag_options[]      = { 10, 15, 20, 30, 50, 100 };
+static const char* frag_option_str[]  = { "10", "15", "20", "30", "50", "100" };
+static const char* diff_names[]       = { "Easy", "Medium", "Hard" };
+#define FRAG_OPT_COUNT 6
+/* Dynamic map list — populated by menu_refresh_maps() */
+#define MAP_MAX 64
+static char  s_map_names[MAP_MAX][64];
+static int   s_map_count = 0;
+
+static void menu_refresh_maps(void) {
+    s_map_count = 0;
+    /* Built-in fallbacks so the menu works even if assets/ is missing */
+    static const char* builtins[] = {
+        "dm_highrise", "dm_bunker", "dm_tower", "dm_arena",
+        "dm_vertigo",  "ctf_twin",  "sandbox_flat"
+    };
+    FilePathList fpl = LoadDirectoryFilesEx("assets/maps", ".oasmap", false);
+    if (fpl.count > 0) {
+        for (unsigned int i = 0; i < fpl.count && s_map_count < MAP_MAX; i++) {
+            /* Extract stem (filename without path and extension) */
+            const char* base = GetFileName(fpl.paths[i]);
+            int len = (int)strlen(base);
+            if (len > 7 && strcmp(base + len - 7, ".oasmap") == 0) len -= 7;
+            if (len >= (int)sizeof(s_map_names[0])) len = (int)sizeof(s_map_names[0]) - 1;
+            strncpy(s_map_names[s_map_count], base, (size_t)len);
+            s_map_names[s_map_count][len] = '\0';
+            s_map_count++;
+        }
+    }
+    UnloadDirectoryFiles(fpl);
+    /* If scan found nothing, fall back to built-ins */
+    if (s_map_count == 0) {
+        int nb = (int)(sizeof(builtins) / sizeof(builtins[0]));
+        for (int i = 0; i < nb && i < MAP_MAX; i++) {
+            strncpy(s_map_names[i], builtins[i], sizeof(s_map_names[0]) - 1);
+            s_map_names[i][sizeof(s_map_names[0]) - 1] = '\0';
+        }
+        s_map_count = nb;
+    }
+}
+#define MAP_COUNT s_map_count
 
 static int pause_selected;
 
@@ -52,9 +98,10 @@ static bool menu_first_frame = true;
 bool g_settings_came_from_pause = false;
 
 void menu_init(void) {
+    menu_refresh_maps();
     current_screen = MENU_MAIN;
     selected = 0;
-    sel_mode = OAS_MODE_ARENA;
+    sel_mode_disp = 0;
     sel_map = 0;
     sel_bots = 3;
     strcpy(host_ip, "127.0.0.1");
@@ -122,8 +169,8 @@ static MenuResult screen_main(Game* g) {
     (void)g;
     MenuResult r = {0};
     int sw = GetScreenWidth(), sh = GetScreenHeight();
-    const char* items[] = { "Single Player", "Multiplayer", "Settings", "Quit" };
-    const int N = 4;
+    const char* items[] = { "Single Player", "Multiplayer", "Level Editor", "Settings", "Quit" };
+    const int N = 5;
 
     if (IsKeyPressed(KEY_UP)   || IsKeyPressed(KEY_W)) selected = (selected + N - 1) % N;
     if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) selected = (selected + 1) % N;
@@ -138,8 +185,9 @@ static MenuResult screen_main(Game* g) {
         if (clicked || ((IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE)) && selected == i)) {
             if      (i == 0) menu_go_to(MENU_SINGLEPLAYER);
             else if (i == 1) menu_go_to(MENU_MULTIPLAYER);
-            else if (i == 2) menu_go_to(MENU_SETTINGS);
-            else if (i == 3) { r.action = MENU_ACTION_QUIT; return r; }
+            else if (i == 2) { r.action = MENU_ACTION_OPEN_EDITOR; return r; }
+            else if (i == 3) menu_go_to(MENU_SETTINGS);
+            else if (i == 4) { r.action = MENU_ACTION_QUIT; return r; }
         }
     }
     DrawText("Use mouse or W/S + Enter", sw/2 - 120, sh - 40, 16, (Color){160, 160, 180, 200});
@@ -160,17 +208,17 @@ static MenuResult screen_singleplayer(Game* g) {
 
     int dir;
     /* Gamemode */
-    bool hov0 = draw_row(rx, ry, rw, rh, "Gamemode", MODE_NAMES[sel_mode], selected == 0, &dir);
+    bool hov0 = draw_row(rx, ry, rw, rh, "Gamemode", MODE_NAMES[sel_mode_disp], selected == 0, &dir);
     if (hov0 && mouse_moved) selected = 0;
     if (selected == 0) {
         if (IsKeyPressed(KEY_LEFT)  || IsKeyPressed(KEY_A)) dir = -1;
         if (IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_D)) dir = 1;
     }
-    if (dir) sel_mode = (OasGamemode)((sel_mode + OAS_MODE_COUNT + dir) % OAS_MODE_COUNT);
+    if (dir) sel_mode_disp = (sel_mode_disp + DISPLAY_MODE_COUNT + dir) % DISPLAY_MODE_COUNT;
 
     /* Map */
     ry += 70;
-    bool hov1 = draw_row(rx, ry, rw, rh, "Map", MAP_NAMES[sel_map], selected == 1, &dir);
+    bool hov1 = draw_row(rx, ry, rw, rh, "Map", s_map_names[sel_map], selected == 1, &dir);
     if (hov1 && mouse_moved) selected = 1;
     if (selected == 1) {
         if (IsKeyPressed(KEY_LEFT)  || IsKeyPressed(KEY_A)) dir = -1;
@@ -189,26 +237,55 @@ static MenuResult screen_singleplayer(Game* g) {
     }
     if (dir) { sel_bots += dir; if (sel_bots < 0) sel_bots = 0; if (sel_bots > 15) sel_bots = 15; }
 
+    /* Bot Difficulty */
+    ry += 70;
+    bool hov3 = draw_row(rx, ry, rw, rh, "Bot Difficulty", diff_names[sel_difficulty], selected == 3, &dir);
+    if (hov3 && mouse_moved) selected = 3;
+    if (selected == 3) {
+        if (IsKeyPressed(KEY_LEFT)  || IsKeyPressed(KEY_A)) dir = -1;
+        if (IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_D)) dir = 1;
+    }
+    if (dir) sel_difficulty = (sel_difficulty + 3 + dir) % 3;
+
+    /* Frag Limit */
+    ry += 70;
+    bool hov4 = draw_row(rx, ry, rw, rh, "Frag Limit", frag_option_str[sel_frag_idx], selected == 4, &dir);
+    if (hov4 && mouse_moved) selected = 4;
+    if (selected == 4) {
+        if (IsKeyPressed(KEY_LEFT)  || IsKeyPressed(KEY_A)) dir = -1;
+        if (IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_D)) dir = 1;
+    }
+    if (dir) sel_frag_idx = (sel_frag_idx + FRAG_OPT_COUNT + dir) % FRAG_OPT_COUNT;
+
     /* Buttons */
     ry += 90;
-    bool start = draw_button(rx,             ry, 230, 50, "Start Match", selected == 3);
-    bool back  = draw_button(rx + rw - 230,  ry, 230, 50, "Back",        selected == 4);
+    bool start = draw_button(rx,            ry, 230, 50, "Start Match", selected == 5);
+    bool back  = draw_button(rx + rw - 230, ry, 230, 50, "Back",        selected == 6);
     Vector2 m = GetMousePosition();
-    if (m.x >= rx && m.x <= rx + 230 && m.y >= ry && m.y <= ry + 50 && mouse_moved) selected = 3;
-    else if (m.x >= rx + rw - 230 && m.x <= rx + rw && m.y >= ry && m.y <= ry + 50 && mouse_moved) selected = 4;
+    if (m.x >= rx && m.x <= rx + 230 && m.y >= ry && m.y <= ry + 50 && mouse_moved) selected = 5;
+    else if (m.x >= rx + rw - 230 && m.x <= rx + rw && m.y >= ry && m.y <= ry + 50 && mouse_moved) selected = 6;
 
-    if (IsKeyPressed(KEY_UP)   || IsKeyPressed(KEY_W)) selected = (selected + 4) % 5;
-    if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) selected = (selected + 1) % 5;
+    if (IsKeyPressed(KEY_UP)   || IsKeyPressed(KEY_W)) selected = (selected + 6) % 7;
+    if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) selected = (selected + 1) % 7;
     if (IsKeyPressed(KEY_ESCAPE)) { menu_go_to(MENU_MAIN); return r; }
 
-    if (start || (IsKeyPressed(KEY_ENTER) && selected == 3)) {
+    if (start || (IsKeyPressed(KEY_ENTER) && selected == 5)) {
         r.action = MENU_ACTION_START_LOCAL;
-        r.mode = sel_mode;
-        strncpy(r.map, MAP_NAMES[sel_map], sizeof(r.map) - 1);
-        r.bots = sel_bots;
+        if (sel_mode_disp == DISPLAY_MODE_HORDE) {
+            r.mode = OAS_MODE_SANDBOX;
+            r.bots = 0;
+            r.frag_limit = 0;
+            strncpy(r.script, "scripts/gamemodes/horde.lua", sizeof(r.script) - 1);
+        } else {
+            r.mode       = (OasGamemode)sel_mode_disp;
+            r.bots       = sel_bots;
+            r.frag_limit = frag_options[sel_frag_idx];
+        }
+        strncpy(r.map, s_map_names[sel_map], sizeof(r.map) - 1);
+        r.bot_difficulty = sel_difficulty;
         return r;
     }
-    if (back || (IsKeyPressed(KEY_ENTER) && selected == 4)) menu_go_to(MENU_MAIN);
+    if (back || (IsKeyPressed(KEY_ENTER) && selected == 6)) menu_go_to(MENU_MAIN);
     return r;
 }
 
@@ -254,14 +331,14 @@ static MenuResult screen_host(Game* g) {
     int ry = 240;
     int dir;
 
-    bool hov0 = draw_row(rx, ry, rw, rh, "Gamemode", MODE_NAMES[sel_mode], selected == 0, &dir);
+    bool hov0 = draw_row(rx, ry, rw, rh, "Gamemode", MODE_NAMES[sel_mode_disp], selected == 0, &dir);
     if (hov0 && mouse_moved) selected = 0;
     if (selected == 0) { if (IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_A)) dir = -1;
                          if (IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_D)) dir = 1; }
-    if (dir) sel_mode = (OasGamemode)((sel_mode + OAS_MODE_COUNT + dir) % OAS_MODE_COUNT);
+    if (dir) sel_mode_disp = (sel_mode_disp + DISPLAY_MODE_COUNT + dir) % DISPLAY_MODE_COUNT;
 
     ry += 70;
-    bool hov1 = draw_row(rx, ry, rw, rh, "Map", MAP_NAMES[sel_map], selected == 1, &dir);
+    bool hov1 = draw_row(rx, ry, rw, rh, "Map", s_map_names[sel_map], selected == 1, &dir);
     if (hov1 && mouse_moved) selected = 1;
     if (selected == 1) { if (IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_A)) dir = -1;
                          if (IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_D)) dir = 1; }
@@ -276,33 +353,49 @@ static MenuResult screen_host(Game* g) {
     if (dir) { sel_bots += dir; if (sel_bots < 0) sel_bots = 0; if (sel_bots > 15) sel_bots = 15; }
 
     ry += 70;
-    char port_str[16]; snprintf(port_str, sizeof(port_str), "%d", sel_port);
-    bool hov3 = draw_row(rx, ry, rw, rh, "Port", port_str, selected == 3, &dir);
+    bool hov3 = draw_row(rx, ry, rw, rh, "Bot Difficulty", diff_names[sel_difficulty], selected == 3, &dir);
     if (hov3 && mouse_moved) selected = 3;
     if (selected == 3) { if (IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_A)) dir = -1;
+                         if (IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_D)) dir = 1; }
+    if (dir) sel_difficulty = (sel_difficulty + 3 + dir) % 3;
+
+    ry += 70;
+    bool hov4 = draw_row(rx, ry, rw, rh, "Frag Limit", frag_option_str[sel_frag_idx], selected == 4, &dir);
+    if (hov4 && mouse_moved) selected = 4;
+    if (selected == 4) { if (IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_A)) dir = -1;
+                         if (IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_D)) dir = 1; }
+    if (dir) sel_frag_idx = (sel_frag_idx + FRAG_OPT_COUNT + dir) % FRAG_OPT_COUNT;
+
+    ry += 70;
+    char port_str[16]; snprintf(port_str, sizeof(port_str), "%d", sel_port);
+    bool hov5 = draw_row(rx, ry, rw, rh, "Port", port_str, selected == 5, &dir);
+    if (hov5 && mouse_moved) selected = 5;
+    if (selected == 5) { if (IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_A)) dir = -1;
                          if (IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_D)) dir = 1; }
     if (dir) { sel_port += dir; if (sel_port < 1024) sel_port = 1024; if (sel_port > 65535) sel_port = 65535; }
 
     ry += 90;
-    bool start = draw_button(rx,            ry, 230, 50, "Start Hosting", selected == 4);
-    bool back  = draw_button(rx + rw - 230, ry, 230, 50, "Back", selected == 5);
+    bool start = draw_button(rx,            ry, 230, 50, "Start Hosting", selected == 6);
+    bool back  = draw_button(rx + rw - 230, ry, 230, 50, "Back",          selected == 7);
     Vector2 m = GetMousePosition();
-    if (m.x >= rx && m.x <= rx + 230 && m.y >= ry && m.y <= ry + 50 && mouse_moved) selected = 4;
-    else if (m.x >= rx + rw - 230 && m.x <= rx + rw && m.y >= ry && m.y <= ry + 50 && mouse_moved) selected = 5;
+    if (m.x >= rx && m.x <= rx + 230 && m.y >= ry && m.y <= ry + 50 && mouse_moved) selected = 6;
+    else if (m.x >= rx + rw - 230 && m.x <= rx + rw && m.y >= ry && m.y <= ry + 50 && mouse_moved) selected = 7;
 
-    if (IsKeyPressed(KEY_UP)   || IsKeyPressed(KEY_W)) selected = (selected + 5) % 6;
-    if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) selected = (selected + 1) % 6;
+    if (IsKeyPressed(KEY_UP)   || IsKeyPressed(KEY_W)) selected = (selected + 7) % 8;
+    if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) selected = (selected + 1) % 8;
     if (IsKeyPressed(KEY_ESCAPE)) { menu_go_to(MENU_MULTIPLAYER); return r; }
 
-    if (start || (IsKeyPressed(KEY_ENTER) && selected == 4)) {
+    if (start || (IsKeyPressed(KEY_ENTER) && selected == 6)) {
         r.action = MENU_ACTION_HOST_SERVER;
-        r.mode = sel_mode;
-        strncpy(r.map, MAP_NAMES[sel_map], sizeof(r.map) - 1);
+        r.mode = (sel_mode_disp == DISPLAY_MODE_HORDE) ? OAS_MODE_SANDBOX : (OasGamemode)sel_mode_disp;
+        strncpy(r.map, s_map_names[sel_map], sizeof(r.map) - 1);
         r.bots = sel_bots;
         r.port = sel_port;
+        r.bot_difficulty = sel_difficulty;
+        r.frag_limit     = frag_options[sel_frag_idx];
         return r;
     }
-    if (back || (IsKeyPressed(KEY_ENTER) && selected == 5)) menu_go_to(MENU_MULTIPLAYER);
+    if (back || (IsKeyPressed(KEY_ENTER) && selected == 7)) menu_go_to(MENU_MULTIPLAYER);
     return r;
 }
 

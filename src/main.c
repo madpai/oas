@@ -5,11 +5,14 @@
 #include "render.h"
 #include "net.h"
 #include "menu.h"
+#include "bot.h"
 #include "settings.h"
 #include "sound.h"
 #include "log.h"
 #include "console.h"
 #include "replay.h"
+#include "script.h"
+#include "editor.h"
 
 #include <time.h>
 
@@ -35,7 +38,9 @@ typedef struct {
 typedef enum {
     STATE_MENU,
     STATE_INGAME,
-    STATE_PAUSED
+    STATE_PAUSED,
+    STATE_END,    /* match over: show final scoreboard, wait for input or auto-restart */
+    STATE_EDITOR  /* in-game level editor */
 } AppState;
 
 static LaunchOpts parse_args(int argc, char** argv) {
@@ -62,7 +67,6 @@ static LaunchOpts parse_args(int argc, char** argv) {
         else if (strcmp(argv[i], "+mode") == 0 && i + 1 < argc) {
             const char* m = argv[++i];
             if      (strcmp(m, "arena")    == 0) o.mode = OAS_MODE_ARENA;
-            else if (strcmp(m, "tactical") == 0) o.mode = OAS_MODE_TACTICAL;
             else if (strcmp(m, "sandbox")  == 0) o.mode = OAS_MODE_SANDBOX;
         }
         else if (strcmp(argv[i], "+replay") == 0 && i + 1 < argc) {
@@ -114,7 +118,7 @@ static void set_cursor_mode(int visible) {
 int main(int argc, char** argv) {
     LaunchOpts opts = parse_args(argc, argv);
     settings_load();   /* populate g_settings from oas.cfg (or defaults) */
-    log_init("oas.log");
+    log_init("logs/oas.log");
     LOG_I("OAS v%s starting (argc=%d)", OAS_VERSION, argc);
     console_init();
 
@@ -181,8 +185,11 @@ int main(int argc, char** argv) {
     snd_init();
     snd_music_start();
     menu_init();
+    script_init();
+    script_load("scripts/init.lua");   /* optional — no error if missing */
 
     Game g; game_init(&g, opts.mode);
+    EditorState ed_state; editor_init(&ed_state);
 
     AppState state = STATE_MENU;
 
@@ -327,6 +334,14 @@ int main(int argc, char** argv) {
                 /* Paused: still pump the network so we don't time out */
                 if (g.is_host) net_server_poll(&g);
                 net_client_poll(&g);
+            } else if (state == STATE_END) {
+                /* End screen: keep ticking so match_end_timer advances */
+                if (g.is_host) {
+                    net_server_poll(&g);
+                    game_tick(&g);
+                    net_server_broadcast(&g);
+                }
+                net_client_poll(&g);
             }
             acc -= OAS_TICK_DT;
         }
@@ -335,7 +350,7 @@ int main(int argc, char** argv) {
 
         /* ---- Render ---- */
         BeginDrawing();
-        ClearBackground((Color){14, 16, 22, 255}); /* dark slate — sky void color */
+        ClearBackground((Color){22, 20, 18, 255});
 
         if (state == STATE_MENU) {
             set_cursor_mode(1);
@@ -346,6 +361,8 @@ int main(int argc, char** argv) {
                 /* Host a listen server locally + add bots + connect self */
                 game_shutdown(&g);
                 game_init(&g, mr.mode);
+                if (mr.frag_limit > 0) g.frag_limit = mr.frag_limit;
+                bot_set_difficulty(mr.bot_difficulty);
                 game_load_map(&g, mr.map);
                 for (int i = 0; i < mr.bots; i++) game_add_bot(&g);
                 if (!net_server_start(&g, OAS_DEFAULT_PORT)) {
@@ -353,12 +370,17 @@ int main(int argc, char** argv) {
                 } else if (!net_client_connect(&g, "127.0.0.1", OAS_DEFAULT_PORT)) {
                     fprintf(stderr, "[main] local client connect failed\n");
                 } else {
+                    script_set_game(&g);
+                    if (mr.script[0]) script_load(mr.script);
+                    script_on_match_start(&g);
                     set_cursor_mode(0);
                     state = STATE_INGAME;
                 }
             } else if (mr.action == MENU_ACTION_HOST_SERVER) {
                 game_shutdown(&g);
                 game_init(&g, mr.mode);
+                if (mr.frag_limit > 0) g.frag_limit = mr.frag_limit;
+                bot_set_difficulty(mr.bot_difficulty);
                 game_load_map(&g, mr.map);
                 for (int i = 0; i < mr.bots; i++) game_add_bot(&g);
                 if (!net_server_start(&g, (uint16_t)mr.port)) {
@@ -366,6 +388,8 @@ int main(int argc, char** argv) {
                 } else if (!net_client_connect(&g, "127.0.0.1", (uint16_t)mr.port)) {
                     fprintf(stderr, "[main] local client connect failed\n");
                 } else {
+                    script_set_game(&g);
+                    script_on_match_start(&g);
                     set_cursor_mode(0);
                     state = STATE_INGAME;
                 }
@@ -378,6 +402,10 @@ int main(int argc, char** argv) {
                     set_cursor_mode(0);
                     state = STATE_INGAME;
                 }
+            } else if (mr.action == MENU_ACTION_OPEN_EDITOR) {
+                editor_open(&ed_state);
+                set_cursor_mode(1);
+                state = STATE_EDITOR;
             } else if (mr.action == MENU_ACTION_OPEN_SETTINGS) {
                 /* Sentinel: settings Back was pressed, and we originally came
                  * from the pause menu. Return to gameplay in paused state so
@@ -415,17 +443,11 @@ int main(int argc, char** argv) {
                 DrawText(msg, sw/2 - MeasureText(msg, 28)/2, sh/2 - 14, 28, WHITE);
             }
 
-            /* If match ended, show cursor. ESC returns to menu (escape hatch);
-             * otherwise game_tick auto-restarts after the countdown. */
+            /* Transition to end screen once match finishes */
             if (g.match_ended) {
+                state = STATE_END;
                 set_cursor_mode(1);
-                if (IsKeyPressed(KEY_ESCAPE)) {
-                    reset_to_menu(&g);
-                    state = STATE_MENU;
-                }
             } else {
-                /* Match is live — keep cursor hidden. This covers the case
-                 * where we just restarted a match from an ended state. */
                 set_cursor_mode(0);
                 if (IsKeyPressed(KEY_ESCAPE)) {
                     state = STATE_PAUSED;
@@ -456,6 +478,31 @@ int main(int argc, char** argv) {
                 g.shutdown = true;
             }
             /* pa == (MenuAction)-1 means "still paused, no action"; keep waiting */
+        } else if (state == STATE_END) {
+            /* World keeps ticking so match_end_timer advances and auto-restarts. */
+            render_world(&g, alpha);
+            render_hud(&g);
+            /* ENTER: restart immediately. ESC: back to menu. */
+            if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE)) {
+                game_restart_match(&g);
+                set_cursor_mode(0);
+                state = STATE_INGAME;
+            } else if (IsKeyPressed(KEY_ESCAPE)) {
+                reset_to_menu(&g);
+                state = STATE_MENU;
+            }
+            /* Auto-restart: game_tick sets match_ended=false when timer expires */
+            if (!g.match_ended) {
+                set_cursor_mode(0);
+                state = STATE_INGAME;
+            }
+        } else if (state == STATE_EDITOR) {
+            set_cursor_mode(1);
+            editor_update(&ed_state);
+            if (!editor_active()) {
+                state = STATE_MENU;
+                menu_go_to(MENU_MAIN);
+            }
         }
 
         EndDrawing();
@@ -464,6 +511,7 @@ int main(int argc, char** argv) {
     if (g.is_host) net_server_stop(&g);
     net_client_disconnect(&g);
     game_shutdown(&g);
+    script_shutdown();
     render_shutdown();
     snd_shutdown();
     CloseAudioDevice();

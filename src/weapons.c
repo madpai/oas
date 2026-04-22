@@ -31,10 +31,12 @@ void weapons_init(Game* g) {
     WeaponDef shotgun = { "Shotgun",         2, WPN_FIRE_HITSCAN,     9, 0.85f, 10, 0.05f, 0,     0,     1, ORANGE };
     WeaponDef rocket  = { "Rocket Launcher", 3, WPN_FIRE_PROJECTILE, 100, 0.85f, 0, 0,     32.0f, 4.0f, 1, RED };
     WeaponDef rail    = { "Rail Gun",        4, WPN_FIRE_HITSCAN,   100, 1.5f,  1, 0.0f,   0,     0,     1, SKYBLUE };
+    WeaponDef mg      = { "Machinegun",      5, WPN_FIRE_HITSCAN,    14, 0.09f, 1, 0.03f,  0,     0,     1, LIME };
     weapons_register(g, &pistol);
     weapons_register(g, &shotgun);
     weapons_register(g, &rocket);
     weapons_register(g, &rail);
+    weapons_register(g, &mg);
 }
 
 void weapons_shutdown(Game* g) { (void)g; memset(&g_ws, 0, sizeof(g_ws)); }
@@ -176,6 +178,7 @@ static void do_hitscan(Game* g, OasEntity* shooter, const WeaponDef* w) {
                     case 0: push_str = 2.0f; break;   /* pistol */
                     case 1: push_str = 0.9f; break;   /* shotgun per-pellet */
                     case 3: push_str = 4.5f; break;   /* rail */
+                    case 4: push_str = 1.2f; break;   /* machinegun */
                 }
                 if (push_str > 0.0f) {
                     victim->vel = Vector3Add(victim->vel, Vector3Scale(dir, push_str));
@@ -199,7 +202,8 @@ void weapons_fire(Game* g, OasEntity* shooter, bool alt) {
     g_ws.last_fire_time[slot][shooter->weapon] = now;
     shooter->ammo[shooter->weapon] -= (uint16_t)w->ammo_per_shot;
     shooter->flags |= EF_JUST_FIRED;
-    shooter->fire_anim = (shooter->weapon == 3) ? 0.14f : 0.08f;
+    shooter->fire_anim = (shooter->weapon == 3) ? 0.14f :
+                         (shooter->weapon == 4) ? 0.05f : 0.08f;
 
     /* Camera shake on fire — local player only */
     if ((int)shooter->owner == g->local_player_slot) {
@@ -209,6 +213,7 @@ void weapons_fire(Game* g, OasEntity* shooter, bool alt) {
             case 1: fire_shake = 0.55f; break;  /* shotgun */
             case 2: fire_shake = 0.60f; break;  /* rocket */
             case 3: fire_shake = 0.30f; break;  /* rail */
+            case 4: fire_shake = 0.10f; break;  /* machinegun */
         }
         g->cam_shake += fire_shake;
         if (g->cam_shake > 1.5f) g->cam_shake = 1.5f;
@@ -221,6 +226,7 @@ void weapons_fire(Game* g, OasEntity* shooter, bool alt) {
         case 1: fire_snd = SND_SHOTGUN;     break;
         case 2: fire_snd = SND_ROCKET_FIRE; break;
         case 3: fire_snd = SND_RAIL_FIRE;   break;
+        case 4: fire_snd = SND_MACHINEGUN;  break;
     }
     if (fire_snd != SND_NONE) {
         if ((int)shooter->owner == g->local_player_slot) {

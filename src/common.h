@@ -13,7 +13,7 @@
 #include "raymath.h"
 
 /* Versioning */
-#define OAS_VERSION "0.7.0"
+#define OAS_VERSION "0.9.0"
 #define OAS_PROTOCOL_VERSION 1
 
 /* Simulation */
@@ -47,7 +47,6 @@ typedef enum {
     OAS_MODE_ARENA = 0,     /* Free-for-all deathmatch */
     OAS_MODE_TDM,           /* Team deathmatch — red vs blue */
     OAS_MODE_CTF,           /* Capture the flag — red vs blue with flags */
-    OAS_MODE_TACTICAL,      /* Round-based, no respawn */
     OAS_MODE_SANDBOX,       /* No scoring, just play */
     OAS_MODE_COUNT
 } OasGamemode;
@@ -75,6 +74,9 @@ typedef enum {
 #define PICKUP_ROCKETS   3
 #define PICKUP_RAILS     4
 #define PICKUP_SHELLS    5
+#define PICKUP_MG_AMMO   6
+#define PICKUP_QUAD      7   /* quad damage: 4x for 30s */
+#define PICKUP_MEGAHEALTH 8  /* instant 150 HP, decays to 100 over time */
 
 /* Entity flag bits */
 #define EF_ON_GROUND   (1u << 0)

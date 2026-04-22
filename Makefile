@@ -21,6 +21,18 @@ CFLAGS   := -std=c99 -Wall -Wextra -Wno-unused-parameter -Wno-unused-function \
 LDFLAGS  :=
 LIBS     :=
 
+# ---- Lua 5.4 scripting: enable if available ----
+ifeq ($(PLATFORM),native)
+  HAS_LUA := $(shell pkg-config --exists lua5.4 2>/dev/null && echo yes)
+  ifeq ($(HAS_LUA),yes)
+    CFLAGS += -DOAS_WITH_LUA=1 $(shell pkg-config --cflags lua5.4)
+    LIBS   += $(shell pkg-config --libs lua5.4)
+    $(info [oas] Lua 5.4 found — scripting enabled)
+  else
+    $(info [oas] lua5.4 not found — scripting disabled. Install liblua5.4-dev.)
+  endif
+endif
+
 # ---- Networking: enable enet if available unless NONET=1 ----
 ifeq ($(NONET),0)
   ifeq ($(PLATFORM),native)

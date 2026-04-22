@@ -2,6 +2,7 @@
 #include "log.h"
 #include "game.h"
 #include "replay.h"
+#include "script.h"
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -79,6 +80,8 @@ static void cmd_help(Game* g, int argc, char** argv) {
     con_printf("  record <path>      — start recording to file");
     con_printf("  stop_record        — stop recording");
     con_printf("  play <path>        — play back a replay");
+    con_printf("  script load <path> — load a Lua script");
+    con_printf("  script reload      — reload scripts/init.lua");
     con_printf("  quit");
 }
 
@@ -198,10 +201,32 @@ static void cmd_loglevel(Game* g, int argc, char** argv) {
 
 static void cmd_screenshot(Game* g, int argc, char** argv) {
     (void)g; (void)argc; (void)argv;
-    char path[64];
-    snprintf(path, sizeof(path), "screenshot_%ld.png", (long)time(NULL));
-    TakeScreenshot(path);
-    con_printf("saved %s", path);
+    log_screenshot_request("manual");
+    con_printf("screenshot queued → logs/");
+}
+
+static void cmd_script(Game* g, int argc, char** argv) {
+    if (argc < 2) {
+        con_printf("usage: script load <path>");
+        con_printf("       script reload");
+        return;
+    }
+    if (strcmp(argv[1], "load") == 0) {
+        if (argc < 3) { con_printf("usage: script load <path>"); return; }
+        script_set_game(g);
+        if (script_load(argv[2]))
+            con_printf("script loaded: %s", argv[2]);
+        else
+            con_printf("script: failed to load %s", argv[2]);
+    } else if (strcmp(argv[1], "reload") == 0) {
+        script_set_game(g);
+        if (script_load("scripts/init.lua"))
+            con_printf("scripts/init.lua reloaded");
+        else
+            con_printf("script: reload failed");
+    } else {
+        con_printf("script: unknown subcommand '%s'", argv[1]);
+    }
 }
 
 static void cmd_quit(Game* g, int argc, char** argv) {
@@ -265,6 +290,7 @@ static const ConCmd g_cmds[] = {
     { "record",       cmd_record,       "record <path>" },
     { "stop_record",  cmd_stop_record,  "stop recording" },
     { "play",         cmd_play,         "play <path>" },
+    { "script",       cmd_script,       "script load|reload" },
     { "quit",         cmd_quit,         "exit game" },
     { NULL, NULL, NULL }
 };

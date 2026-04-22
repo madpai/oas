@@ -5,6 +5,12 @@
 #define BOT_MAX_WP       48
 #define BOT_PATH_INTERVAL 1.5f
 
+typedef enum {
+    BOT_ROLE_NONE = 0,   /* FFA / TDM — no special CTF role */
+    BOT_ROLE_ATTACKER,   /* CTF: go take the enemy flag */
+    BOT_ROLE_DEFENDER,   /* CTF: guard own flag / return if dropped */
+} BotRole;
+
 typedef struct {
     Vector3 waypoints[BOT_MAX_WP];
     int     wp_count;
@@ -16,6 +22,15 @@ typedef struct {
     float   reaction_timer;
     int     last_target_slot;
     Vector3 last_target_pos;
+    float   strafe_dir;          /* +1 or -1 — perpendicular dodge direction */
+    float   strafe_change_timer; /* time until we flip strafe direction */
+    /* Stuck detection */
+    Vector3 last_move_pos;       /* position at last check interval */
+    float   stuck_check_timer;   /* counts down; fires check when <= 0 */
+    float   unstuck_timer;       /* > 0 while running escape maneuver */
+    float   unstuck_yaw;         /* heading to aim during escape */
+    /* CTF */
+    BotRole role;                /* assigned once per spawn, re-evaluated if flag state changes */
 } BotState;
 
 static BotState g_bot_states[OAS_MAX_PLAYERS];
@@ -25,7 +40,7 @@ static int      g_bot_difficulty  = 1;   /* 0=easy 1=medium 2=hard */
 typedef struct { float aim_speed; float noise; float react; } BotDiff;
 static const BotDiff DIFF[3] = {
     { 2.0f, 0.12f,  0.80f },   /* easy   */
-    { 4.5f, 0.040f, 0.30f },   /* medium */
+    { 5.5f, 0.022f, 0.18f },   /* medium */
     { 9.0f, 0.008f, 0.08f },   /* hard   */
 };
 
@@ -47,11 +62,14 @@ static float pickup_desire(const OasEntity* bot, const OasEntity* p) {
     if (!(p->active) || p->type != ENT_PICKUP) return 0.0f;
     if (p->flags & EF_PICKED_UP) return 0.0f;
     switch (p->team) {
-        case PICKUP_ARMOR:   return 60.0f - (float)bot->armor  * 0.5f;
-        case PICKUP_HEALTH:  return 80.0f - (float)bot->health * 0.8f;
-        case PICKUP_ROCKETS: return 30.0f - (float)bot->ammo[2] * 1.5f;
-        case PICKUP_RAILS:   return 25.0f - (float)bot->ammo[3] * 3.0f;
-        case PICKUP_SHELLS:  return 20.0f - (float)bot->ammo[1] * 1.0f;
+        case PICKUP_ARMOR:      return 60.0f - (float)bot->armor  * 0.5f;
+        case PICKUP_HEALTH:     return 80.0f - (float)bot->health * 0.8f;
+        case PICKUP_ROCKETS:    return (bot->ammo[2] == 0 ? 55.0f : 30.0f) - (float)bot->ammo[2] * 1.5f;
+        case PICKUP_RAILS:      return (bot->ammo[3] == 0 ? 48.0f : 25.0f) - (float)bot->ammo[3] * 3.0f;
+        case PICKUP_SHELLS:     return (bot->ammo[1] == 0 ? 45.0f : 20.0f) - (float)bot->ammo[1] * 1.0f;
+        case PICKUP_MG_AMMO:    return (bot->ammo[4] == 0 ? 40.0f : 18.0f) - (float)bot->ammo[4] * 0.4f;
+        case PICKUP_QUAD:       return 55.0f;  /* always very desirable */
+        case PICKUP_MEGAHEALTH: return 70.0f - (float)bot->health * 0.5f;
     }
     return 0.0f;
 }
@@ -113,6 +131,11 @@ OasCmd bot_think(Game* g, int slot) {
         if (!e->active || e->type != ENT_PLAYER) continue;
         if (e->owner == (uint8_t)slot) continue;
         if (e->flags & EF_DEAD) continue;
+        /* Skip teammates in team modes */
+        if ((g->mode == OAS_MODE_TDM || g->mode == OAS_MODE_CTF) &&
+            e->team == me->team) continue;
+        /* In sandbox/horde mode bots only target human players */
+        if (g->mode == OAS_MODE_SANDBOX && g->player_is_bot[e->owner]) continue;
         float d = Vector3Distance(e->pos, me->pos);
         if (d < target_dist) { target_dist = d; target = e; target_slot = e->owner; }
     }
@@ -138,6 +161,66 @@ OasCmd bot_think(Game* g, int slot) {
     if (retreating && best_pickup) { move_toward = best_pickup->pos; has_goal = true; }
     else if (shopping && best_pickup) { move_toward = best_pickup->pos; has_goal = true; }
     else if (target) { move_toward = target->pos; has_goal = true; }
+
+    /* CTF role assignment + goal override */
+    if (g->mode == OAS_MODE_CTF && me->team >= 1 && me->team <= 2) {
+        uint8_t my_team    = me->team;
+        int     enemy_team = (my_team == 1) ? 2 : 1;
+
+        /* Assign role once (cleared on map change / respawn via bot_map_changed). */
+        if (bs->role == BOT_ROLE_NONE) {
+            /* Count bots already assigned on my team to determine attacker/defender ratio:
+             * every 3rd bot (0-indexed) on the team becomes a defender, rest attack. */
+            int my_bot_idx = 0;
+            for (int s = 0; s < slot; s++) {
+                if (g->player_connected[s] && g->player_is_bot[s] &&
+                    g->player_teams[s] == my_team)
+                    my_bot_idx++;
+            }
+            bs->role = (my_bot_idx % 3 == 0) ? BOT_ROLE_DEFENDER : BOT_ROLE_ATTACKER;
+        }
+
+        bool i_carry_enemy  = (g->flag_carrier[enemy_team] == slot);
+        bool enemy_carries  = (g->flag_carrier[my_team] >= 0);
+        bool own_flag_dropped = (g->flag_ent_slot[my_team] >= 0 &&
+            (g->ents[g->flag_ent_slot[my_team]].flags & EF_FLAG_DROPPED));
+
+        Vector3 ctf_goal = {0};
+        bool    has_ctf_goal = false;
+
+        if (i_carry_enemy) {
+            /* Always rush home when carrying the flag */
+            ctf_goal = g->flag_home[my_team];
+            has_ctf_goal = true;
+        } else if (bs->role == BOT_ROLE_ATTACKER) {
+            /* Go to wherever the enemy flag currently is */
+            if (g->flag_ent_slot[enemy_team] >= 0) {
+                ctf_goal = g->ents[g->flag_ent_slot[enemy_team]].pos;
+                has_ctf_goal = true;
+            }
+        } else {
+            /* Defender logic */
+            if (own_flag_dropped && g->flag_ent_slot[my_team] >= 0) {
+                /* Return dropped flag */
+                ctf_goal = g->ents[g->flag_ent_slot[my_team]].pos;
+                has_ctf_goal = true;
+            } else if (enemy_carries && g->flag_carrier[my_team] >= 0) {
+                /* Chase the enemy who stole our flag */
+                OasEntity* carrier = game_player_entity(g, g->flag_carrier[my_team]);
+                if (carrier) { ctf_goal = carrier->pos; has_ctf_goal = true; }
+            } else {
+                /* Patrol near own flag base */
+                ctf_goal = g->flag_home[my_team];
+                has_ctf_goal = true;
+            }
+        }
+
+        /* CTF goal takes priority over shopping, but NOT over health retreat */
+        if (has_ctf_goal && !retreating) {
+            move_toward = ctf_goal;
+            has_goal    = true;
+        }
+    }
 
     if (!has_goal) {
         /* Wander in place */
@@ -226,23 +309,36 @@ OasCmd bot_think(Game* g, int slot) {
             c.strafe = (float)sign;
             if ((g->tick + (uint32_t)slot * 7) % 20 == 0) c.buttons |= CMD_JUMP;
         }
+    } else if (target && bs->reaction_timer <= 0) {
+        /* Combat strafe: dodge perpendicular to target direction.
+         * Periodically flip direction so the bot isn't trivially predictable. */
+        bs->strafe_change_timer -= OAS_TICK_DT;
+        if (bs->strafe_change_timer <= 0 || bs->strafe_dir == 0) {
+            bs->strafe_dir = ((g->tick + (uint32_t)slot * 37) & 1) ? 1.0f : -1.0f;
+            /* Change interval: 0.6–1.4s so bots vary by slot */
+            bs->strafe_change_timer = 0.6f + 0.8f * ((float)((slot * 17) & 0x7) / 7.0f);
+        }
+        c.strafe = bs->strafe_dir;
+        /* Occasional jump during combat (every ~2s) */
+        if ((g->tick + (uint32_t)slot * 13) % 120 == 0) c.buttons |= CMD_JUMP;
     } else {
+        /* No target: idle wander */
         uint32_t h = g->tick * 2654435761u + (uint32_t)slot * 1597334677u;
-        switch ((h >> 16) & 0x7) {
-            case 0: case 1: c.strafe =  1.0f; break;
-            case 2: case 3: c.strafe = -1.0f; break;
-            case 4:         c.strafe =  0.5f; break;
-            case 5:         c.strafe = -0.5f; break;
-            default:        c.strafe =  0.0f; break;
+        switch ((h >> 16) & 0x3) {
+            case 0: c.strafe =  0.4f; break;
+            case 1: c.strafe = -0.4f; break;
+            default: c.strafe = 0.0f; break;
         }
         if ((g->tick + (uint32_t)slot * 13) % 90 == 0) c.buttons |= CMD_JUMP;
     }
 
-    /* Weapon selection */
+    /* Weapon selection: slot numbers are 1-based (weapon_select = slot index) */
     if (target) {
-        if      (target_dist < 8.0f  && me->ammo[1] > 0) c.weapon_select = 2;
-        else if (target_dist < 20.0f && me->ammo[2] > 0) c.weapon_select = 3;
-        else if (me->ammo[3] > 0)                         c.weapon_select = 4;
+        if      (target_dist < 6.0f  && me->ammo[1] > 0) c.weapon_select = 2; /* shotgun close */
+        else if (target_dist < 14.0f && me->ammo[4] > 0) c.weapon_select = 5; /* mg close-mid */
+        else if (target_dist < 20.0f && me->ammo[2] > 0) c.weapon_select = 3; /* rockets mid */
+        else if (me->ammo[3] > 0)                         c.weapon_select = 4; /* rail long */
+        else if (me->ammo[4] > 0)                         c.weapon_select = 5; /* mg fallback */
         else if (me->ammo[2] > 0)                         c.weapon_select = 3;
         else                                              c.weapon_select = 1;
     }
@@ -262,6 +358,29 @@ OasCmd bot_think(Game* g, int slot) {
         bool in_range        = (target_dist < 50.0f);
         bool safe_to_rocket  = (me->weapon != 2) || (target_dist > 3.5f);
         if (los && in_range && safe_to_rocket) c.buttons |= CMD_FIRE;
+    }
+
+    /* Stuck detection: every 0.9s check if we've moved while following a path.
+     * If barely moved, trigger a short escape: spin ~90° and jump clear. */
+    bs->stuck_check_timer -= OAS_TICK_DT;
+    if (bs->stuck_check_timer <= 0.0f) {
+        bs->stuck_check_timer = 0.9f;
+        if (bs->wp_count > 0 && Vector3Distance(me->pos, bs->last_move_pos) < 0.5f) {
+            bs->unstuck_timer = 0.55f;
+            /* Escape yaw: 90° turn + per-slot variance so adjacent bots don't copy */
+            bs->unstuck_yaw = me->yaw + 1.2f + (float)((slot * 23) & 0x7) * 0.15f;
+            bs->wp_count = 0;   /* invalidate stale path */
+        }
+        bs->last_move_pos = me->pos;
+    }
+    /* Override cmd during unstuck maneuver */
+    if (bs->unstuck_timer > 0.0f) {
+        bs->unstuck_timer -= OAS_TICK_DT;
+        c.yaw     = bs->unstuck_yaw;
+        c.pitch   = 0.0f;
+        c.forward = 1.0f;
+        c.strafe  = 0.0f;
+        c.buttons |= CMD_JUMP;
     }
 
     return c;

@@ -81,6 +81,12 @@ typedef struct Game {
     float       hit_flash;   /* >0 for a few frames after dealing damage */
     float       pain_flash;  /* >0 for a few frames after taking damage */
     float       cam_shake;   /* unified shake magnitude, decays to 0 each tick */
+    Vector2     last_hit_dir;   /* XZ world dir FROM attacker TOWARD local player (normalized) */
+    float       last_hit_timer; /* fades directional indicator, counts down from 0.8 */
+
+    /* Powerup timers (one per player slot) */
+    float       quad_time[OAS_MAX_PLAYERS];    /* seconds of Quad Damage remaining */
+    float       megahealth_decay[OAS_MAX_PLAYERS]; /* 150→100 HP decay, seconds left */
 
     /* Death info for the local player — drives the respawn screen */
     int         last_killer_slot;   /* -1 if none / suicide */
@@ -91,9 +97,19 @@ typedef struct Game {
     int         kill_streak_count;   /* frags since last streak reset */
     float       kill_streak_timer;   /* resets streak after inactivity */
 
+    /* Announcer */
+    char        announcer_text[64];
+    float       announcer_timer;     /* counts down from 2.5; drives HUD display */
+    Color       announcer_color;
+    int         multikill_count;     /* kills within the 3s multi-kill window */
+    float       multikill_timer;     /* countdown; >0 = window open */
+    bool        first_blood_done;    /* cleared each match restart */
+
     /* Floating damage numbers (local player as attacker) */
     DmgNumber   dmg_numbers[16];
     int         dmg_number_count;
+
+    float       snap_timer;   /* counts down; emits [SNAP] on expiry */
 } Game;
 
 void   game_init           (Game* g, OasGamemode mode);
@@ -115,6 +131,7 @@ void   game_predict_local  (Game* g);
 OasEntity* game_find_spawn (Game* g, int team);
 OasEntity* game_player_entity(Game* g, int slot);
 void   game_respawn_player (Game* g, int slot);
+void   game_announce       (Game* g, const char* text, Color color, bool big);
 void   game_damage_player  (Game* g, int victim, int attacker, int dmg, int weapon);
 void   game_spawn_effect   (Game* g, Vector3 pos, float lifetime, int kind);
 void   game_spawn_impact   (Game* g, Vector3 pos, int hit_flesh);

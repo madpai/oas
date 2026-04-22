@@ -54,3 +54,9 @@ spawn pickup 22 40 0.0 0 2
 # Shells
 spawn pickup 14 22 0.0 0 5
 spawn pickup 30 22 0.0 0 5
+# MG ammo
+spawn pickup  8 14 0.0 0 6
+spawn pickup 36 30 0.0 0 6
+# Powerups
+spawn pickup 22 22 0.0 0 7
+spawn pickup  8 30 0.0 0 8
