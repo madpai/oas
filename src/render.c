@@ -54,17 +54,17 @@ static void finish_tex(Texture2D* t) {
  * 64px panel grid with 2px seams, rivet dots at corners, value-noise grunge. */
 static Texture2D gen_wall_tex(int w, int h) {
     const int PANEL = 64, SEAM = 2, RR = 3;
-    Image img = GenImageColor(w, h, (Color){70, 63, 55, 255});
+    Image img = GenImageColor(w, h, (Color){50, 54, 66, 255});
     for (int y = 0; y < h; y++) {
         for (int x = 0; x < w; x++) {
             int px = x % PANEL, py = y % PANEL;
             bool sx = (px < SEAM || px >= PANEL - SEAM);
             bool sy = (py < SEAM || py >= PANEL - SEAM);
             if (sx || sy) {
-                ImageDrawPixel(&img, x, y, (Color){33, 29, 25, 255});
+                ImageDrawPixel(&img, x, y, (Color){16, 18, 24, 255});
                 continue;
             }
-            /* Rivet dots near each corner */
+            /* Rivet dots near each corner — blue-metallic highlight */
             int cx[4] = { SEAM+RR+1, PANEL-SEAM-RR-2, SEAM+RR+1, PANEL-SEAM-RR-2 };
             int cy[4] = { SEAM+RR+1, SEAM+RR+1, PANEL-SEAM-RR-2, PANEL-SEAM-RR-2 };
             bool rivet = false;
@@ -73,22 +73,22 @@ static Texture2D gen_wall_tex(int w, int h) {
                 if (ddx*ddx + ddy*ddy <= RR*RR) { rivet = true; break; }
             }
             if (rivet) {
-                ImageDrawPixel(&img, x, y, (Color){108, 98, 85, 255});
+                ImageDrawPixel(&img, x, y, (Color){85, 95, 118, 255});
                 continue;
             }
             /* Per-pixel fine noise */
             uint32_t hv = px_hash(x, y);
             int var = (int)((hv & 0x3F) - 32);
-            /* Coarse grunge patch (darker blotches) */
+            /* Coarse grunge patch */
             uint32_t grunge = px_hash(x >> 4, y >> 4);
-            int gd = (grunge & 0xFF) < 55 ? -20 : (grunge & 0xFF) < 95 ? -9 : 0;
-            /* Inner bevel: darken 4px from seam edge */
+            int gd = (grunge & 0xFF) < 55 ? -18 : (grunge & 0xFF) < 95 ? -8 : 0;
+            /* Inner bevel */
             int ed = px < SEAM+4 ? px-SEAM : px >= PANEL-SEAM-4 ? PANEL-SEAM-1-px :
                      py < SEAM+4 ? py-SEAM : py >= PANEL-SEAM-4 ? PANEL-SEAM-1-py : 99;
             int bevel = ed < 4 ? (4-ed)*5 : 0;
-            int r = 70 + var/2 + gd - bevel;
-            int g = 63 + var/2 + gd - bevel;
-            int b = 55 + var/2 + gd - bevel;
+            int r = 50 + var/2 + gd - bevel;
+            int g = 54 + var/2 + gd - bevel;
+            int b = 66 + var/2 + gd - bevel;
             r = r < 0 ? 0 : r > 255 ? 255 : r;
             g = g < 0 ? 0 : g > 255 ? 255 : g;
             b = b < 0 ? 0 : b > 255 ? 255 : b;
@@ -103,7 +103,7 @@ static Texture2D gen_wall_tex(int w, int h) {
  * 256×256. 32px large plates with 8px sub-grating, rust spots, worn centers. */
 static Texture2D gen_floor_tex(int w, int h) {
     const int PLATE = 32, GRATE = 8;
-    Image img = GenImageColor(w, h, (Color){48, 46, 43, 255});
+    Image img = GenImageColor(w, h, (Color){32, 35, 42, 255});
     for (int y = 0; y < h; y++) {
         for (int x = 0; x < w; x++) {
             int px = x % PLATE, py = y % PLATE;
@@ -115,18 +115,18 @@ static Texture2D gen_floor_tex(int w, int h) {
             int pvar = (int)((plv & 0x0F) - 8);
             int r, g, b;
             if (plate_seam) {
-                r = 88 + var/3; g = 84 + var/3; b = 80 + var/3;
+                r = 58 + var/3; g = 62 + var/3; b = 72 + var/3;
             } else if (grate_seam) {
-                r = 30 + var/4; g = 29 + var/4; b = 27 + var/4;
+                r = 18 + var/4; g = 20 + var/4; b = 26 + var/4;
             } else {
-                r = 48 + var/2 + pvar; g = 46 + var/2 + pvar; b = 43 + var/2 + pvar;
-                /* Rust spot */
+                r = 32 + var/2 + pvar; g = 35 + var/2 + pvar; b = 42 + var/2 + pvar;
+                /* Chemical-stain spot — greenish-black */
                 uint32_t rust = px_hash(x >> 2, y >> 2);
-                if ((rust & 0xFF) < 20) { r += 14; g -= 3; b -= 7; }
+                if ((rust & 0xFF) < 20) { r -= 4; g += 6; b -= 2; }
                 /* Worn center highlight per plate */
                 int cdx = px - PLATE/2, cdy = py - PLATE/2;
                 float cd = sqrtf((float)(cdx*cdx + cdy*cdy));
-                if (cd < PLATE * 0.30f) { int s = (int)(5*(1.0f - cd/(PLATE*0.30f))); r+=s; g+=s; b+=s; }
+                if (cd < PLATE * 0.30f) { int s = (int)(4*(1.0f - cd/(PLATE*0.30f))); r+=s; g+=s; b+=s; }
             }
             r = r < 0 ? 0 : r > 255 ? 255 : r;
             g = g < 0 ? 0 : g > 255 ? 255 : g;
@@ -143,7 +143,7 @@ static Texture2D gen_floor_tex(int w, int h) {
  * screw dots at corners. */
 static Texture2D gen_ceiling_tex(int w, int h) {
     const int PANEL = 32;
-    Image img = GenImageColor(w, h, (Color){20, 22, 30, 255});
+    Image img = GenImageColor(w, h, (Color){14, 16, 24, 255});
     for (int y = 0; y < h; y++) {
         for (int x = 0; x < w; x++) {
             int px = x % PANEL, py = y % PANEL;
@@ -153,16 +153,16 @@ static Texture2D gen_ceiling_tex(int w, int h) {
             int var = (int)((hv & 0x0F) - 8);
             int r, g, b;
             if (seam) {
-                r = 50 + var/2; g = 56 + var/2; b = 74 + var/2;
+                r = 32 + var/2; g = 38 + var/2; b = 55 + var/2;
             } else {
-                r = 20 + var; g = 22 + var; b = 30 + var;
-                if (pcol == 0) { r += 14; g += 16; b += 20; } /* light strip column */
+                r = 14 + var; g = 16 + var; b = 24 + var;
+                if (pcol == 0) { r += 6; g += 18; b += 32; } /* cyan-tinted light strip */
                 /* Screw dots near corners */
                 int dx1=px-4, dy1=py-4, dx2=px-(PANEL-4), dy2=py-(PANEL-4);
                 if (dx1*dx1+dy1*dy1 < 6 || dx2*dx2+dy2*dy2 < 6 ||
                     (px-4)*(px-4)+(py-(PANEL-4))*(py-(PANEL-4)) < 6 ||
                     (px-(PANEL-4))*(px-(PANEL-4))+(py-4)*(py-4) < 6)
-                    { r=42; g=46; b=58; }
+                    { r=34; g=40; b=56; }
             }
             r = r < 0 ? 0 : r > 255 ? 255 : r;
             g = g < 0 ? 0 : g > 255 ? 255 : g;
@@ -267,11 +267,12 @@ static inline Color shade_col(Color c, float f) {
 static void draw_textured_cube(Texture2D t, Vector3 center, float w, float h, float d, Color tint) {
     float x = center.x, y = center.y, z = center.z;
     float hw = w * 0.5f, hh = h * 0.5f, hd = d * 0.5f;
-    /* Per-face brightness: top=1.0, E/W=0.82, N/S=0.65, bottom=0.40 */
-    Color cns  = shade_col(tint, 0.65f);  /* north/south */
-    Color cew  = shade_col(tint, 0.82f);  /* east/west */
-    Color ctop = tint;                    /* top: full */
-    Color cbot = shade_col(tint, 0.40f);  /* bottom: darkest */
+    /* Per-face brightness — deeper shadows for Doom-style underground feel.
+     * top=0.88, E/W=0.65, N/S=0.48, bottom=0.24 */
+    Color cns  = shade_col(tint, 0.48f);  /* north/south — deep shadow */
+    Color cew  = shade_col(tint, 0.65f);  /* east/west */
+    Color ctop = shade_col(tint, 0.88f);  /* top: nearly full */
+    Color cbot = shade_col(tint, 0.24f);  /* bottom: near-black */
     rlSetTexture(t.id);
     rlBegin(RL_QUADS);
       /* +Z face (south) */
@@ -539,10 +540,29 @@ static void draw_player_model(const OasEntity* e) {
         body      = (Color){80, 140, 230, 255};
         body_dark = (Color){45, 85, 160, 255};
         shoulder  = (Color){60, 110, 190, 255};
-    } else {                     /* Free-for-all: vary by slot so players differ */
-        uint8_t h = (uint8_t)(e->owner * 43);
-        body      = (Color){150 + (h & 0x3F), 100 + ((h >> 2) & 0x3F), 80 + ((h >> 4) & 0x3F), 255};
-        body_dark = (Color){body.r * 2/3, body.g * 2/3, body.b * 2/3, 255};
+    } else {
+        /* 16 distinct dark sci-fi armor colors — each slot gets a fixed identity
+         * so players are immediately recognisable by color in FFA. */
+        static const Color ARMOR[16] = {
+            {175, 175, 190, 255},  /*  0 — ghost grey   */
+            {150,  55,  50, 255},  /*  1 — dark crimson */
+            { 55, 130, 155, 255},  /*  2 — teal         */
+            {155, 130,  45, 255},  /*  3 — gold         */
+            { 75, 100, 160, 255},  /*  4 — cobalt       */
+            {130,  70, 150, 255},  /*  5 — violet       */
+            { 60, 145,  80, 255},  /*  6 — jungle green */
+            {170,  90,  45, 255},  /*  7 — ember orange */
+            {105, 110, 140, 255},  /*  8 — slate        */
+            {150,  55,  90, 255},  /*  9 — magenta      */
+            { 45, 140, 138, 255},  /* 10 — cyan         */
+            {138, 138,  48, 255},  /* 11 — olive        */
+            { 88,  60, 148, 255},  /* 12 — indigo       */
+            {148, 118,  68, 255},  /* 13 — bronze       */
+            { 65, 115,  68, 255},  /* 14 — army green   */
+            {115,  48,  48, 255},  /* 15 — rust red     */
+        };
+        body      = ARMOR[e->owner % 16];
+        body_dark = (Color){body.r * 3/5, body.g * 3/5, body.b * 3/5, 255};
         shoulder  = (Color){body.r * 4/5, body.g * 4/5, body.b * 4/5, 255};
     }
     /* Visor glow: cyan for FFA, team-colored for team modes */
@@ -1058,25 +1078,35 @@ void render_world(const Game* g, float alpha) {
     /* Per-map palette: set tints before draw_map so walls/floors pick them up. */
     if (g->map_name[0]) {
         if (strcmp(g->map_name, "dm_bunker") == 0) {
-            g_map_wall_tint  = (Color){185, 200, 185, 255}; /* military green-grey */
-            g_map_floor_tint = (Color){160, 170, 160, 255};
-            g_map_ceil_tint  = (Color){120, 135, 120, 255};
+            /* Underground military: dark olive steel */
+            g_map_wall_tint  = (Color){ 95, 108,  88, 255};
+            g_map_floor_tint = (Color){ 75,  85,  70, 255};
+            g_map_ceil_tint  = (Color){ 55,  68,  52, 255};
         } else if (strcmp(g->map_name, "dm_highrise") == 0) {
-            g_map_wall_tint  = (Color){190, 200, 225, 255}; /* cold urban blue-grey */
-            g_map_floor_tint = (Color){165, 175, 200, 255};
-            g_map_ceil_tint  = (Color){120, 130, 155, 255};
+            /* Urban dystopia: cold blue-steel */
+            g_map_wall_tint  = (Color){ 80,  95, 130, 255};
+            g_map_floor_tint = (Color){ 60,  72, 100, 255};
+            g_map_ceil_tint  = (Color){ 45,  55,  80, 255};
         } else if (strcmp(g->map_name, "dm_tower") == 0) {
-            g_map_wall_tint  = (Color){225, 210, 185, 255}; /* warm sandstone */
-            g_map_floor_tint = (Color){200, 185, 160, 255};
-            g_map_ceil_tint  = (Color){150, 135, 115, 255};
+            /* Alien facility: purple-grey */
+            g_map_wall_tint  = (Color){ 95,  82, 128, 255};
+            g_map_floor_tint = (Color){ 72,  62,  98, 255};
+            g_map_ceil_tint  = (Color){ 52,  44,  74, 255};
         } else if (strcmp(g->map_name, "dm_arena") == 0) {
-            g_map_wall_tint  = (Color){210, 195, 175, 255}; /* desert ochre */
-            g_map_floor_tint = (Color){185, 170, 150, 255};
-            g_map_ceil_tint  = (Color){140, 128, 110, 255};
+            /* Doom-style: dark red-brown hellstone */
+            g_map_wall_tint  = (Color){118,  72,  62, 255};
+            g_map_floor_tint = (Color){ 90,  52,  44, 255};
+            g_map_ceil_tint  = (Color){ 64,  36,  30, 255};
+        } else if (strcmp(g->map_name, "dm_vertigo") == 0) {
+            /* Industrial underground: dark teal */
+            g_map_wall_tint  = (Color){ 65,  98, 105, 255};
+            g_map_floor_tint = (Color){ 48,  74,  80, 255};
+            g_map_ceil_tint  = (Color){ 34,  54,  60, 255};
         } else {
-            g_map_wall_tint  = (Color){255, 255, 255, 255};
-            g_map_floor_tint = (Color){255, 255, 255, 255};
-            g_map_ceil_tint  = (Color){140, 145, 160, 255};
+            /* Default: dark neutral sci-fi grey */
+            g_map_wall_tint  = (Color){ 88,  90, 108, 255};
+            g_map_floor_tint = (Color){ 65,  67,  82, 255};
+            g_map_ceil_tint  = (Color){ 48,  50,  64, 255};
         }
     }
 

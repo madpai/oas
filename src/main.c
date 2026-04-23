@@ -350,7 +350,7 @@ int main(int argc, char** argv) {
 
         /* ---- Render ---- */
         BeginDrawing();
-        ClearBackground((Color){22, 20, 18, 255});
+        ClearBackground((Color){6, 7, 12, 255});
 
         if (state == STATE_MENU) {
             set_cursor_mode(1);
