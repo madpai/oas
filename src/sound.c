@@ -44,8 +44,8 @@ static const char* SND_PATHS[SND_COUNT] = {
     [SND_MACHINEGUN]     = "assets/sounds/machinegun.wav",
     [SND_QUAD_PICKUP]    = "assets/sounds/quad_pickup.wav",
     [SND_MEGA_PICKUP]    = "assets/sounds/mega_pickup.wav",
-    [SND_ANNOUNCER]      = "assets/sounds/quad_pickup.wav",
-    [SND_ANNOUNCER_BIG]  = "assets/sounds/mega_pickup.wav",
+    [SND_ANNOUNCER]      = "assets/sounds/announcer.wav",
+    [SND_ANNOUNCER_BIG]  = "assets/sounds/announcer_big.wav",
 };
 
 /* ============================================================
@@ -569,6 +569,127 @@ static Wave synth_kill_confirm(void) {
     return w;
 }
 
+/* ----- Announcer (mid-tier): punchy 3-note ascending arpeggio stab (~0.35s).
+ * Plays for DOUBLE KILL, KILLING SPREE, etc.  Designed to be instantly
+ * recognisable and distinct from the kill-confirm bell (which is a single
+ * 1480 Hz partial with no attack click). Here we use a noise transient up
+ * front plus three stacked electronic tones at 440→660→880 Hz, each with a
+ * fast exponential decay. */
+static Wave synth_announcer(void) {
+    float dur = 0.35f;
+    int n = (int)(SR * dur);
+    float* buf = RL_CALLOC(n, sizeof(float));
+
+    /* Impact transient: noise burst 0–8ms */
+    int imp_n = (int)(SR * 0.008f);
+    for (int i = 0; i < imp_n; i++) {
+        float t = (float)i / SR;
+        buf[i] += (rnd01() - 0.5f) * 2.0f * (1.0f - t / 0.008f) * 0.55f;
+    }
+
+    /* Three ascending tones: 440, 660, 880 Hz — each ~80ms, staggered 80ms apart */
+    static const float freqs[3]  = { 440.0f,  660.0f,  880.0f };
+    static const float offsets[3]= { 0.005f,  0.085f,  0.165f };
+    for (int ni = 0; ni < 3; ni++) {
+        int ns = (int)(SR * offsets[ni]);
+        int nn = (int)(SR * 0.08f);
+        float ph = 0, ph5 = 0;
+        for (int i = 0; i < nn && ns + i < n; i++) {
+            float t = (float)i / SR;
+            float env = (t < 0.005f) ? (t / 0.005f) : expf(-(t - 0.005f) * 18.0f);
+            ph  += freqs[ni] / SR;
+            ph5 += freqs[ni] * 1.5f / SR;   /* perfect-fifth overtone for brightness */
+            float sig = sinf(ph  * 6.2831853f) * 0.62f
+                      + sinf(ph5 * 6.2831853f) * 0.20f;
+            buf[ns + i] += sig * env * 0.55f;
+        }
+    }
+
+    for (int i = 0; i < n; i++) {
+        float s = buf[i];
+        if (s >  0.9f) s = 0.9f + tanhf((s - 0.9f) * 2.0f) * 0.1f;
+        if (s < -0.9f) s = -0.9f + tanhf((s + 0.9f) * 2.0f) * 0.1f;
+        buf[i] = s * 0.85f;
+    }
+    Wave w = wave_from_samples(buf, n);
+    RL_FREE(buf);
+    return w;
+}
+
+/* ----- Announcer (big): deep orchestral power hit (~0.65s).
+ * Plays for GODLIKE, FIGHT!, FIRST BLOOD — needs weight and authority.
+ * Four layers: (1) 80 Hz bass thud, (2) broadband crack transient,
+ * (3) A-minor power chord (220/277/330 Hz) with medium decay,
+ * (4) 3500 Hz shimmer for air and sparkle. */
+static Wave synth_announcer_big(void) {
+    float dur = 0.65f;
+    int n = (int)(SR * dur);
+    float* buf = RL_CALLOC(n, sizeof(float));
+
+    /* Layer 1: bass thud 0–200ms */
+    {
+        float ph1 = 0, ph2 = 0;
+        int bass_n = (int)(SR * 0.20f);
+        for (int i = 0; i < bass_n; i++) {
+            float t = (float)i / SR;
+            float env = (t < 0.010f) ? (t / 0.010f) : expf(-(t - 0.010f) * 10.0f);
+            ph1 += 80.0f  / SR;
+            ph2 += 160.0f / SR;
+            buf[i] += (sinf(ph1 * 6.2831853f) * 0.70f
+                     + sinf(ph2 * 6.2831853f) * 0.25f) * env;
+        }
+    }
+
+    /* Layer 2: crack transient 0–20ms */
+    {
+        int crack_n = (int)(SR * 0.020f);
+        for (int i = 0; i < crack_n; i++) {
+            float t = (float)i / SR;
+            float env = (t < 0.002f) ? (t / 0.002f) : expf(-(t - 0.002f) * 80.0f);
+            buf[i] += (rnd01() - 0.5f) * 2.0f * env * 0.80f;
+        }
+    }
+
+    /* Layer 3: A-minor power chord 5–510ms */
+    {
+        static const float cfreqs[3] = { 220.0f, 277.18f, 330.0f };
+        float ph[3] = {0, 0, 0};
+        int cs = (int)(SR * 0.005f);
+        int cn = (int)(SR * 0.50f);
+        for (int i = 0; i < cn && cs + i < n; i++) {
+            float t = (float)i / SR;
+            float env = (t < 0.015f) ? (t / 0.015f)
+                      : (t < 0.20f)  ? 1.0f
+                      :                expf(-(t - 0.20f) * 5.0f);
+            float sig = 0;
+            for (int c = 0; c < 3; c++) { ph[c] += cfreqs[c] / SR; sig += sinf(ph[c] * 6.2831853f); }
+            buf[cs + i] += sig * env * 0.30f;
+        }
+    }
+
+    /* Layer 4: high shimmer 0–300ms */
+    {
+        float ph = 0;
+        int sn = (int)(SR * 0.30f);
+        for (int i = 0; i < sn; i++) {
+            float t = (float)i / SR;
+            float env = (t < 0.005f) ? (t / 0.005f) : expf(-(t - 0.005f) * 12.0f);
+            ph += 3500.0f / SR;
+            buf[i] += sinf(ph * 6.2831853f) * env * 0.14f;
+        }
+    }
+
+    for (int i = 0; i < n; i++) {
+        float s = buf[i];
+        if (s >  0.9f) s = 0.9f + tanhf((s - 0.9f) * 2.0f) * 0.1f;
+        if (s < -0.9f) s = -0.9f + tanhf((s + 0.9f) * 2.0f) * 0.1f;
+        buf[i] = s * 0.80f;
+    }
+    Wave w = wave_from_samples(buf, n);
+    RL_FREE(buf);
+    return w;
+}
+
 /* ----- Machinegun: rapid metallic crack, ~65ms.
  * Short bright noise burst (the crack) layered with a 1400Hz damped ring
  * (bolt/receiver rattle) and a quick low thump (gas pressure).  Fast attack
@@ -755,6 +876,8 @@ static Wave synth_for(SoundId id) {
         case SND_QUAD_PICKUP:    return synth_quad_pickup();
         case SND_MEGA_PICKUP:    return synth_mega_pickup();
         case SND_KILL_CONFIRM:   return synth_kill_confirm();
+        case SND_ANNOUNCER:      return synth_announcer();
+        case SND_ANNOUNCER_BIG:  return synth_announcer_big();
         default:                 return (Wave){0};
     }
 }

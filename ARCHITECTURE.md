@@ -63,7 +63,7 @@ OpenArena Sandbox (OAS) is a fast-paced arena shooter written in C99 using **ray
 
 The design philosophy is Quake-like: the simulation is authoritative, deterministic, and tick-based. The renderer is purely cosmetic and never touches game state.
 
-**Version at the time of writing:** `v0.10.0`
+**Version at the time of writing:** `v0.11.0`
 
 ---
 
@@ -328,9 +328,28 @@ void game_respawn_player(Game* g, int slot);
 void game_damage_player(Game* g, int victim, int attacker, int dmg, int weapon);
 void game_apply_cmd(Game* g, int slot, const OasCmd* cmd);
 void game_spawn_effect(Game* g, Vector3 pos, float lifetime, int kind);
+void game_announce(Game* g, const char* text, Color color, bool big);
 OasEntity* game_player_entity(Game* g, int slot);
 OasEntity* game_find_spawn(Game* g, int team);
 ```
+
+**Announcer system:**
+
+`game_announce` displays a large centered HUD message for 2.5 seconds with a pop-in / fade-out animation. It also plays `SND_ANNOUNCER` or `SND_ANNOUNCER_BIG` depending on the `big` flag. Called automatically from `game_damage_player` on the local player's kills:
+
+| Trigger | Text | Color | Big |
+|---------|------|-------|-----|
+| First kill of match | `FIRST BLOOD!` | Red | No |
+| 2nd kill within 3s | `DOUBLE KILL!` | Yellow | No |
+| 3rd kill within 3s | `TRIPLE KILL!` | Yellow | Yes |
+| 4th+ kill within 3s | `ULTRA KILL!` / `MONSTER KILL!` | Yellow | Yes |
+| 3 kill streak | `KILLING SPREE!` | Orange | No |
+| 5 kill streak | `RAMPAGE!` | Orange | No |
+| 7 kill streak | `DOMINATING!` | Orange | Yes |
+| 10 kill streak | `UNSTOPPABLE!` | Orange | Yes |
+| 15 kill streak | `GODLIKE!` | Orange | Yes |
+| 20 kill streak | `WICKED SICK!` | Orange | Yes |
+| Match restart | `FIGHT!` | Green | Yes |
 
 **Damage flow in `game_damage_player`:**
 
@@ -477,7 +496,7 @@ void render_debug_overlay(const Game* g, float mdx, float mdy);
 3. Crosshair (animated gap based on player speed)
 4. Ammo counter
 5. Powerup timers (Quad / Mega)
-6. Kill feed, CTF announcements, directional damage indicator
+6. Kill feed (attacker [weapon] victim, color-coded), CTF announcements, directional damage indicator
 7. Death / respawn screen
 8. Match end scoreboard
 9. **Script HUD overlay** — `script_on_hud_draw` is called last, on top of everything
@@ -517,9 +536,9 @@ typedef struct {
 
 | Level | Reaction time | Aim error | Notes |
 |-------|---------------|-----------|-------|
-| Easy (0) | 0.9s | ±0.25 rad | Misses constantly |
-| Medium (1) | 0.45s | ±0.10 rad | Default |
-| Hard (2) | 0.15s | ±0.03 rad | Near-perfect aim |
+| Easy (0) | 0.80s | ±0.24 rad | Misses constantly |
+| Medium (1) | 0.18s | ±0.044 rad | Default — feels like a real player |
+| Hard (2) | 0.08s | ±0.016 rad | Near-perfect aim |
 
 **Bot decision tree (simplified):**
 1. If no enemy visible or within react_timer: navigate toward nearest pickup of `pickup_desire` type, or wander.
@@ -561,7 +580,7 @@ Snapshot rate: `OAS_SNAPSHOT_HZ` (20 Hz) — server sends a full entity snapshot
 
 ### 5.9 `sound.c / sound.h` — audio
 
-All audio is **procedurally generated** — no external audio files. Sounds are synthesized using simple oscillators and noise at startup and cached as raylib `Sound` objects.
+Sounds are synthesized procedurally on first run and cached as WAV files in `assets/sounds/`. If the WAV file is already present on disk (including user-replaced files), it is loaded directly — no synthesis occurs. This makes every sound moddable: just drop a replacement WAV at the same path.
 
 ```c
 void snd_play(SoundId id);                                     // centered 2D
@@ -575,7 +594,11 @@ SND_PISTOL, SND_SHOTGUN, SND_ROCKET_FIRE, SND_ROCKET_EXPLODE,
 SND_RAIL_FIRE, SND_HIT, SND_PAIN, SND_DEATH,
 SND_JUMP, SND_LAND, SND_PICKUP, SND_DOUBLE_JUMP,
 SND_FOOTSTEP, SND_WEAPON_SWITCH, SND_MACHINEGUN,
-SND_QUAD_PICKUP, SND_MEGA_PICKUP,
+SND_QUAD_PICKUP,      // rising electrical whine — Quad Damage pickup
+SND_MEGA_PICKUP,      // deep resonant pulse — Mega Health pickup
+SND_KILL_CONFIRM,     // clean bell ding — you scored a kill
+SND_ANNOUNCER,        // punchy 3-note arpeggio — mid-tier announcements
+SND_ANNOUNCER_BIG,    // orchestral power hit — major announcements (GODLIKE, FIGHT!)
 SND_UI_CLICK, SND_UI_HOVER
 ```
 
@@ -1288,4 +1311,4 @@ If two scripts both assign `oas_hooks.on_tick`, the second one overwrites the fi
 
 ---
 
-*Last updated: v0.10.0 — Lua scripting, level editor, horde mode.*
+*Last updated: v0.11.0 — announcer system, distinct announcer sounds, kill feed weapon names, bot difficulty tuning.*

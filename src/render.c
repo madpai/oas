@@ -1777,15 +1777,29 @@ void render_hud(const Game* g) {
     int kfy = 16;
     for (int k = 0; k < g->killlog_count; k++) {
         if (g->killlog[k].time <= 0) continue;
-        char buf[128];
-        if (g->killlog[k].attacker[0])
-            snprintf(buf, sizeof(buf), "%s  >>  %s",
-                     g->killlog[k].attacker, g->killlog[k].victim);
-        else
-            snprintf(buf, sizeof(buf), "%s  died", g->killlog[k].victim);
         unsigned char a = (unsigned char)oas_clampf(g->killlog[k].time * 60.0f, 0, 255);
-        DrawRectangle(sw/2 - 150, kfy, 300, 22, (Color){0, 0, 0, a / 2});
-        DrawText(buf, sw/2 - 140, kfy + 3, 16, (Color){255, 220, 100, a});
+        const char* att  = g->killlog[k].attacker;
+        const char* vic  = g->killlog[k].victim;
+        if (att[0]) {
+            const WeaponDef* wd = weapons_get((Game*)g, g->killlog[k].weapon);
+            const char* wn = wd ? wd->name : "?";
+            char mid[48]; snprintf(mid, sizeof(mid), "  [%s]  ", wn);
+            /* Measure total for centering */
+            int tw = MeasureText(att, 15) + MeasureText(mid, 15) + MeasureText(vic, 15);
+            int cx = sw/2 - tw/2;
+            DrawRectangle(cx - 6, kfy, tw + 12, 22, (Color){0, 0, 0, a / 2});
+            DrawText(att, cx, kfy + 3, 15, (Color){255, 220, 80, a});
+            cx += MeasureText(att, 15);
+            DrawText(mid, cx, kfy + 3, 15, (Color){160, 160, 180, a});
+            cx += MeasureText(mid, 15);
+            DrawText(vic, cx, kfy + 3, 15, (Color){255, 255, 255, a});
+        } else {
+            char buf[96]; snprintf(buf, sizeof(buf), "%s  died", vic);
+            int tw = MeasureText(buf, 15);
+            int cx = sw/2 - tw/2;
+            DrawRectangle(cx - 6, kfy, tw + 12, 22, (Color){0, 0, 0, a / 2});
+            DrawText(buf, cx, kfy + 3, 15, (Color){200, 200, 200, a});
+        }
         kfy += 26;
     }
 
