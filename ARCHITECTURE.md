@@ -63,7 +63,7 @@ OpenArena Sandbox (OAS) is a fast-paced arena shooter written in C99 using **ray
 
 The design philosophy is Quake-like: the simulation is authoritative, deterministic, and tick-based. The renderer is purely cosmetic and never touches game state.
 
-**Version at the time of writing:** `v0.11.0`
+**Version at the time of writing:** `v0.11.1`
 
 ---
 
@@ -483,12 +483,14 @@ void render_debug_overlay(const Game* g, float mdx, float mdy);
 ```
 
 **What `render_world` draws:**
-1. All solid cells as textured cubes (wall height = ceil_h, floor drawn as `DrawPlane`)
+1. All solid cells as textured cubes (wall height = ceil_h, floor drawn as `DrawPlane`) — wrapped in exponential-squared distance fog shader
 2. Player capsules (or custom GLB models if present in `assets/models/players/`)
 3. Projectiles as colored spheres
-4. Pickups as rotating colored cubes
+4. Pickups as distinct 3D shapes (per-type geometry: shield stack, health cross, rocket cylinder, rail crystal, shell cartridge, quad cube, megahealth orb, ammo box) with bright glow halos sized for visibility in dark environments
 5. CTF flags as colored vertical poles
 6. Explosion / gib effects
+
+**Distance fog:** `render_world` enables a GLSL exponential-squared fog shader (`BeginShaderMode` / `EndShaderMode`) around all world and entity draws, but NOT around the viewmodel. Fog density and color are set per map to match each palette. Viewmodel is explicitly excluded (fog at arm's length looks wrong). The fog shader is compiled from embedded GLSL strings in `render.c`; if compilation fails, the game runs without fog.
 
 **What `render_hud` draws:**
 1. Weapon viewmodel (PNG or GLB from `assets/models/weapons/`, falls back to procedural silhouette)
@@ -1311,4 +1313,4 @@ If two scripts both assign `oas_hooks.on_tick`, the second one overwrites the fi
 
 ---
 
-*Last updated: v0.11.0 — announcer system, distinct announcer sounds, kill feed weapon names, bot difficulty tuning.*
+*Last updated: v0.11.1 — distance fog shader, pickup glow visibility pass, sci-fi dark visual overhaul.*

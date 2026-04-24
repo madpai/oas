@@ -118,8 +118,7 @@ static void set_cursor_mode(int visible) {
 int main(int argc, char** argv) {
     LaunchOpts opts = parse_args(argc, argv);
     settings_load();   /* populate g_settings from oas.cfg (or defaults) */
-    log_init("logs/oas.log");
-    LOG_I("OAS v%s starting (argc=%d)", OAS_VERSION, argc);
+    log_init(NULL);  /* file logging off by default; enable in console: log on */
     console_init();
 
     /* ===== Dedicated server path ===== */

@@ -37,10 +37,20 @@ int         log_ring_count(void);
 /* Structured gameplay event — always INFO, prefixed [EVENT] for easy grep */
 #define LOG_EVENT(...) log_msg(LL_INFO, "[EVENT] " __VA_ARGS__)
 
-/* Queue a screenshot to be saved at the next rendered frame.
- * suffix is embedded in the filename: logs/ss_HHMMSS_<suffix>.png
- * Only one screenshot can be pending at a time; extras are dropped. */
+/* Open/close the log file at runtime (default: file logging off).
+ * Pass NULL to close. Creates logs/ if needed. */
+void log_open_file(const char* path);
+void log_close_file(void);
+
+/* Queue a screenshot unconditionally (manual console use). */
 void log_screenshot_request(const char* suffix);
+
+/* Queue a screenshot only when auto-screenshot is enabled (gameplay events). */
+void log_auto_screenshot_request(const char* suffix);
+
+/* Enable/disable automatic event screenshots. Default: off. */
+void log_set_auto_screenshot(bool enabled);
+bool log_get_auto_screenshot(void);
 
 /* Called once per frame by the renderer. If a screenshot was queued,
  * writes the full path to out (max bytes) and returns true; clears the queue. */

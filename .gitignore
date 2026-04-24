@@ -14,6 +14,18 @@
 /oas
 /oas.exe
 
+# Runtime / user-generated — not part of the source tree
+logs/
+oas.log
+*.oasrep
+oas.cfg
+ss_*.png
+screenshot*.png
+Screenshot*.png
+
+# Draft / scratch maps
+assets/maps/untitled.oasmap
+
 # IDE
 .vscode/
 .idea/

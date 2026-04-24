@@ -96,7 +96,7 @@ void game_load_map(Game* g, const char* name) {
     }
     script_on_map_load(g, name);
     LOG_EVENT("map_load map=%s mode=%d", name, g->mode);
-    log_screenshot_request("map_load");
+    log_auto_screenshot_request("map_load");
 }
 
 int game_add_player(Game* g, const char* name) {
@@ -360,7 +360,7 @@ void game_damage_player(Game* g, int victim, int attacker, int dmg, int weapon) 
                       g->player_names[victim], killer, wname);
             char ss[64];
             snprintf(ss, sizeof(ss), "death_%s_%s", killer, wname);
-            log_screenshot_request(ss);
+            log_auto_screenshot_request(ss);
         }
         if (attacker >= 0 && attacker != victim) {
             g->score[attacker]++;
@@ -434,7 +434,7 @@ void game_damage_player(Game* g, int victim, int attacker, int dmg, int weapon) 
                           wname, g->kill_streak_count);
                 char ss[64];
                 snprintf(ss, sizeof(ss), "kill_%s_%s", g->player_names[victim], wname);
-                log_screenshot_request(ss);
+                log_auto_screenshot_request(ss);
             } else {
                 /* Log all kills even when not involving local player */
                 LOG_EVENT("kill attacker=%s victim=%s weapon=%s",
@@ -690,7 +690,7 @@ void game_apply_cmd(Game* g, int slot, const OasCmd* cmd) {
                     if (slot == g->local_player_slot || true) {
                         char ss[32];
                         snprintf(ss, sizeof(ss), "flag_cap_team%d", my_team);
-                        log_screenshot_request(ss);
+                        log_auto_screenshot_request(ss);
                     }
                     /* Return enemy flag to its home */
                     if (g->flag_ent_slot[enemy_team] >= 0) {
@@ -1024,7 +1024,7 @@ void game_tick(Game* g) {
                   g->deaths[i],
                   g->score[i]);
         }
-        log_screenshot_request("match_end");
+        log_auto_screenshot_request("match_end");
     }
 }
 

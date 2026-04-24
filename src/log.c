@@ -8,9 +8,10 @@
 
 static FILE*    g_file = NULL;
 static char     g_screenshot_path[256];
-static bool     g_screenshot_queued = false;
-static LogLevel g_file_level   = LL_DEBUG;
-static LogLevel g_stderr_level = LL_INFO;
+static bool     g_screenshot_queued  = false;
+static bool     g_auto_screenshot    = false;
+static LogLevel g_file_level         = LL_DEBUG;
+static LogLevel g_stderr_level       = LL_WARN;
 
 /* Ring buffer — newest entry at index (g_ring_next-1) % LOG_RING_LINES */
 static char     g_ring[LOG_RING_LINES][LOG_RING_LINE_LEN];
@@ -26,6 +27,35 @@ static const char* level_name(LogLevel l) {
         case LL_ERROR: return "ERROR";
     }
     return "?????";
+}
+
+void log_open_file(const char* path) {
+    if (g_file) { fclose(g_file); g_file = NULL; }
+    if (!path) return;
+    mkdir("logs", 0755);
+    g_file = fopen(path, "a");
+    if (g_file) {
+        time_t t = time(NULL);
+        struct tm* lt = localtime(&t);
+        char when[64];
+        strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", lt);
+        fprintf(g_file, "# OAS log opened at %s\n", when);
+        fflush(g_file);
+    } else {
+        fprintf(stderr, "[log] could not open %s for writing\n", path);
+    }
+}
+
+void log_close_file(void) {
+    if (g_file) { fclose(g_file); g_file = NULL; }
+}
+
+void log_set_auto_screenshot(bool enabled) { g_auto_screenshot = enabled; }
+bool log_get_auto_screenshot(void)         { return g_auto_screenshot; }
+
+void log_auto_screenshot_request(const char* suffix) {
+    if (!g_auto_screenshot) return;
+    log_screenshot_request(suffix);
 }
 
 void log_screenshot_request(const char* suffix) {
@@ -60,26 +90,10 @@ bool log_screenshot_consume(char* out, int max) {
 }
 
 void log_init(const char* path) {
-    if (g_file) { fclose(g_file); g_file = NULL; }
-    mkdir("logs", 0755);  /* ensure log dir exists */
-    if (path) {
-        g_file = fopen(path, "w");   /* truncate on open — keep runs distinct */
-        if (g_file) {
-            time_t t = time(NULL);
-            struct tm* lt = localtime(&t);
-            char when[64];
-            strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", lt);
-            fprintf(g_file, "# OAS log opened at %s\n", when);
-            fflush(g_file);
-        } else {
-            fprintf(stderr, "[log] could not open %s for writing\n", path);
-        }
-    }
+    if (path) log_open_file(path);
 }
 
-void log_shutdown(void) {
-    if (g_file) { fclose(g_file); g_file = NULL; }
-}
+void log_shutdown(void) { log_close_file(); }
 
 void log_set_file_level(LogLevel lvl)   { g_file_level   = lvl; }
 void log_set_stderr_level(LogLevel lvl) { g_stderr_level = lvl; }

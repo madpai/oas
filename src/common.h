@@ -13,7 +13,7 @@
 #include "raymath.h"
 
 /* Versioning */
-#define OAS_VERSION "0.9.0"
+#define OAS_VERSION "1.0.0"
 #define OAS_PROTOCOL_VERSION 1
 
 /* Simulation */

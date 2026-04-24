@@ -36,6 +36,46 @@ static Model  g_player_model[OAS_MAX_PLAYERS];
 static bool   g_player_model_loaded[OAS_MAX_PLAYERS];
 static char   g_player_model_path[OAS_MAX_PLAYERS][256];
 
+/* Distance fog: exponential-squared, wraps world+entity draws but not viewmodel. */
+static const char* FOG_VS =
+    "#version 330\n"
+    "in vec3 vertexPosition;\n"
+    "in vec2 vertexTexCoord;\n"
+    "in vec4 vertexColor;\n"
+    "uniform mat4 mvp;\n"
+    "out vec2 fragTexCoord;\n"
+    "out vec4 fragColor;\n"
+    "out float fragDist;\n"
+    "void main() {\n"
+    "    vec4 clip   = mvp * vec4(vertexPosition, 1.0);\n"
+    "    gl_Position = clip;\n"
+    "    fragTexCoord = vertexTexCoord;\n"
+    "    fragColor    = vertexColor;\n"
+    "    fragDist     = clip.w;\n"  /* eye-space depth; correct for perspective */
+    "}\n";
+
+static const char* FOG_FS =
+    "#version 330\n"
+    "in vec2  fragTexCoord;\n"
+    "in vec4  fragColor;\n"
+    "in float fragDist;\n"
+    "uniform sampler2D texture0;\n"
+    "uniform vec4  colDiffuse;\n"
+    "uniform float fogDensity;\n"
+    "uniform vec4  fogColor;\n"
+    "out vec4 finalColor;\n"
+    "void main() {\n"
+    "    vec4  base = texture(texture0, fragTexCoord) * colDiffuse * fragColor;\n"
+    "    float fog  = 1.0 - exp(-fogDensity * fogDensity * fragDist * fragDist);\n"
+    "    fog = clamp(fog, 0.0, 1.0);\n"
+    "    finalColor = vec4(mix(base.rgb, fogColor.rgb, fog), base.a);\n"
+    "}\n";
+
+static Shader g_fog_shader;
+static int    g_fog_loc_density;
+static int    g_fog_loc_color;
+static bool   g_fog_ready = false;
+
 /* Deterministic pixel hash — cheap per-pixel pseudo-noise, no state. */
 static uint32_t px_hash(int x, int y) {
     uint32_t h = (uint32_t)(x * 2246822519u) ^ (uint32_t)(y * 3266489917u);
@@ -199,6 +239,13 @@ void render_init(void) {
     tex_ceiling = gen_ceiling_tex(128, 128);
     tex_muzzle  = gen_muzzle_tex();
     tex_ready = true;
+
+    g_fog_shader = LoadShaderFromMemory(FOG_VS, FOG_FS);
+    if (g_fog_shader.id > 0) {
+        g_fog_loc_density = GetShaderLocation(g_fog_shader, "fogDensity");
+        g_fog_loc_color   = GetShaderLocation(g_fog_shader, "fogColor");
+        g_fog_ready = true;
+    }
 }
 
 void render_shutdown(void) {
@@ -228,6 +275,7 @@ void render_shutdown(void) {
             g_player_model_path[i][0] = '\0';
         }
     }
+    if (g_fog_ready) { UnloadShader(g_fog_shader); g_fog_ready = false; }
     tex_ready = false;
 }
 
@@ -710,8 +758,8 @@ static void draw_player_quad_aura(const Game* g, const OasEntity* e) {
 
 static void draw_pickup(const OasEntity* e, double time) {
     if (e->flags & EF_PICKED_UP) return;
-    float bob  = sinf((float)time * 2.5f) * 0.10f;
-    float rot  = (float)time * 55.0f;
+    float bob  = sinf((float)time * 2.5f) * 0.18f;
+    float rot  = (float)time * 70.0f;
     float base_y = e->pos.y + 0.48f + bob;
     float px = e->pos.x, pz = e->pos.z;
 
@@ -724,24 +772,24 @@ static void draw_pickup(const OasEntity* e, double time) {
             /* Blue shield: wide hexagonal stack */
             Color c  = (Color){80, 180, 255, 255};
             Color cd = (Color){40, 110, 200, 255};
-            Color cg = (Color){120, 210, 255, 60};
+            Color cg = (Color){120, 210, 255, 100};
             DrawCube((Vector3){0,0,0},      0.44f, 0.10f, 0.44f, cd);
             DrawCube((Vector3){0,0.12f,0},  0.40f, 0.10f, 0.40f, c);
             DrawCube((Vector3){0,0.24f,0},  0.34f, 0.10f, 0.34f, c);
             DrawCube((Vector3){0,0.34f,0},  0.24f, 0.10f, 0.24f, cd);
-            /* Outer glow */
-            DrawCube((Vector3){0,0.12f,0},  0.52f, 0.38f, 0.52f, cg);
+            /* Outer glow — larger for dark environment visibility */
+            DrawCube((Vector3){0,0.12f,0},  0.60f, 0.44f, 0.60f, cg);
             break;
         }
         case PICKUP_HEALTH: {
             /* Red cross / plus */
             Color c  = (Color){230, 60, 80, 255};
-            Color cg = (Color){255, 80, 100, 50};
+            Color cg = (Color){255, 80, 100, 90};
             DrawCube((Vector3){0,0,0},      0.38f, 0.14f, 0.14f, c); /* horizontal */
             DrawCube((Vector3){0,0,0},      0.14f, 0.14f, 0.38f, c); /* vertical arm */
             DrawCube((Vector3){0,0.08f,0},  0.38f, 0.12f, 0.12f, c);
             DrawCube((Vector3){0,0.08f,0},  0.12f, 0.12f, 0.38f, c);
-            DrawCube((Vector3){0,0,0},      0.50f, 0.32f, 0.50f, cg);
+            DrawCube((Vector3){0,0,0},      0.58f, 0.36f, 0.58f, cg);
             break;
         }
         case PICKUP_ROCKETS: {
@@ -749,7 +797,7 @@ static void draw_pickup(const OasEntity* e, double time) {
             Color body = (Color){220, 100, 30, 255};
             Color nose = (Color){255, 60, 40, 255};
             Color fin  = (Color){180, 70, 20, 255};
-            Color cg   = (Color){255, 140, 40, 40};
+            Color cg   = (Color){255, 140, 40, 80};
             DrawCylinderEx((Vector3){0,-0.18f,0}, (Vector3){0,0.18f,0}, 0.10f, 0.10f, 8, body);
             DrawCylinderEx((Vector3){0, 0.18f,0}, (Vector3){0,0.32f,0}, 0.10f, 0.01f, 8, nose);
             /* Fins */
@@ -757,31 +805,31 @@ static void draw_pickup(const OasEntity* e, double time) {
             DrawCube((Vector3){-0.10f,-0.12f,0}, 0.08f,0.12f,0.04f, fin);
             DrawCube((Vector3){0,-0.12f, 0.10f}, 0.04f,0.12f,0.08f, fin);
             DrawCube((Vector3){0,-0.12f,-0.10f}, 0.04f,0.12f,0.08f, fin);
-            DrawCylinderEx((Vector3){0,-0.20f,0}, (Vector3){0,0.34f,0}, 0.18f, 0.18f, 8, cg);
+            DrawCylinderEx((Vector3){0,-0.22f,0}, (Vector3){0,0.36f,0}, 0.26f, 0.26f, 8, cg);
             break;
         }
         case PICKUP_RAILS: {
             /* Purple crystal shard: tall faceted prism */
             Color c  = (Color){180, 80, 255, 255};
             Color ct = (Color){220, 140, 255, 255};
-            Color cg = (Color){200, 100, 255, 55};
+            Color cg = (Color){200, 100, 255, 100};
             DrawCylinderEx((Vector3){0,-0.24f,0}, (Vector3){0, 0.10f,0}, 0.10f, 0.13f, 6, c);
             DrawCylinderEx((Vector3){0, 0.10f,0}, (Vector3){0, 0.30f,0}, 0.13f, 0.01f, 6, ct);
             /* Inner bright core */
             DrawCylinderEx((Vector3){0,-0.18f,0}, (Vector3){0, 0.08f,0}, 0.04f, 0.04f, 6,
                            (Color){230,180,255,200});
-            DrawCylinderEx((Vector3){0,-0.24f,0}, (Vector3){0, 0.30f,0}, 0.20f, 0.20f, 6, cg);
+            DrawCylinderEx((Vector3){0,-0.28f,0}, (Vector3){0, 0.34f,0}, 0.28f, 0.28f, 6, cg);
             break;
         }
         case PICKUP_SHELLS: {
             /* Yellow shell box: compact rounded cartridge */
             Color c  = (Color){220, 190, 40, 255};
             Color cd = (Color){160, 130, 20, 255};
-            Color cg = (Color){255, 230, 80, 40};
+            Color cg = (Color){255, 230, 80, 80};
             DrawCylinderEx((Vector3){0,-0.14f,0}, (Vector3){0,0.14f,0}, 0.14f, 0.14f, 8, c);
             DrawCylinderEx((Vector3){0, 0.14f,0}, (Vector3){0,0.20f,0}, 0.14f, 0.09f, 8, cd);
             DrawCube((Vector3){0,-0.14f,0}, 0.30f, 0.04f, 0.30f, cd);
-            DrawCylinderEx((Vector3){0,-0.16f,0}, (Vector3){0,0.22f,0}, 0.22f, 0.22f, 8, cg);
+            DrawCylinderEx((Vector3){0,-0.18f,0}, (Vector3){0,0.24f,0}, 0.30f, 0.30f, 8, cg);
             break;
         }
         case PICKUP_QUAD: {
@@ -790,8 +838,8 @@ static void draw_pickup(const OasEntity* e, double time) {
             Color cch = (Color){140, 220, 255, 255};   /* bright highlight */
             Color cg  = (Color){80,  160, 255, 70};    /* glow */
             Color cgi = (Color){120, 200, 255, 150};   /* bright inner glow */
-            /* Outer glow halo */
-            DrawSphere((Vector3){0, 0.1f, 0}, 0.42f, (Color){60, 140, 255, 35});
+            /* Outer glow halo — enlarged for dark environment */
+            DrawSphere((Vector3){0, 0.1f, 0}, 0.52f, (Color){60, 140, 255, 60});
             /* Main cube */
             DrawCube((Vector3){0, 0.0f, 0}, 0.36f, 0.36f, 0.36f, cc);
             DrawCubeWires((Vector3){0, 0.0f, 0}, 0.38f, 0.38f, 0.38f, cch);
@@ -813,8 +861,8 @@ static void draw_pickup(const OasEntity* e, double time) {
             Color gch = (Color){160, 255, 200, 255};   /* highlight */
             Color gd  = (Color){20,  140, 60,  255};   /* dark */
             Color gg  = (Color){60,  200, 100, 50};    /* glow */
-            /* Outer glow */
-            DrawSphere((Vector3){0, 0.15f, 0}, 0.50f, (Color){50, 220, 100, 30});
+            /* Outer glow — enlarged for dark environment */
+            DrawSphere((Vector3){0, 0.15f, 0}, 0.60f, (Color){50, 220, 100, 55});
             /* Main orb */
             DrawSphere((Vector3){0, 0.15f, 0}, 0.35f, gc);
             /* Bright top highlight */
@@ -832,7 +880,7 @@ static void draw_pickup(const OasEntity* e, double time) {
             Color cb  = (Color){60,  100, 55,  255};   /* dark olive box */
             Color cbh = (Color){90,  145, 80,  255};   /* highlight */
             Color belt= (Color){200, 180, 60,  255};   /* ammo belt gold */
-            Color cg  = (Color){80,  200, 60,  40};    /* glow */
+            Color cg  = (Color){80,  200, 60,  80};    /* glow */
             /* Box body */
             DrawCube((Vector3){0, 0.0f, 0}, 0.40f, 0.22f, 0.26f, cb);
             DrawCube((Vector3){0, 0.11f, 0}, 0.40f, 0.02f, 0.26f, cbh);
@@ -844,7 +892,7 @@ static void draw_pickup(const OasEntity* e, double time) {
                              (Color){220, 210, 100, 255});
             }
             /* Glow halo */
-            DrawCylinderEx((Vector3){0,-0.16f,0}, (Vector3){0,0.24f,0}, 0.28f, 0.28f, 8, cg);
+            DrawCylinderEx((Vector3){0,-0.18f,0}, (Vector3){0,0.26f,0}, 0.36f, 0.36f, 8, cg);
             break;
         }
         default: {
@@ -1110,9 +1158,42 @@ void render_world(const Game* g, float alpha) {
         }
     }
 
+    /* Per-map fog: exponential-squared atmospheric depth cue.
+     * Density and color are tuned per map to match the palette.
+     * Fog is NOT applied to the viewmodel (it's at arm's length). */
+    if (g_fog_ready) {
+        float density;
+        float fc[4];
+        if (g->map_name[0] && strcmp(g->map_name, "dm_arena") == 0) {
+            density    = 0.035f;
+            fc[0]=0.12f; fc[1]=0.04f; fc[2]=0.03f; fc[3]=1.0f;
+        } else if (g->map_name[0] && strcmp(g->map_name, "dm_bunker") == 0) {
+            density    = 0.030f;
+            fc[0]=0.06f; fc[1]=0.07f; fc[2]=0.05f; fc[3]=1.0f;
+        } else if (g->map_name[0] && strcmp(g->map_name, "dm_highrise") == 0) {
+            density    = 0.025f;
+            fc[0]=0.04f; fc[1]=0.05f; fc[2]=0.09f; fc[3]=1.0f;
+        } else if (g->map_name[0] && strcmp(g->map_name, "dm_tower") == 0) {
+            density    = 0.032f;
+            fc[0]=0.06f; fc[1]=0.05f; fc[2]=0.09f; fc[3]=1.0f;
+        } else if (g->map_name[0] && strcmp(g->map_name, "dm_vertigo") == 0) {
+            density    = 0.022f;
+            fc[0]=0.03f; fc[1]=0.05f; fc[2]=0.06f; fc[3]=1.0f;
+        } else {
+            density    = 0.028f;
+            fc[0]=0.024f; fc[1]=0.027f; fc[2]=0.047f; fc[3]=1.0f;
+        }
+        SetShaderValue(g_fog_shader, g_fog_loc_density, &density, SHADER_UNIFORM_FLOAT);
+        SetShaderValue(g_fog_shader, g_fog_loc_color,   fc,       SHADER_UNIFORM_VEC4);
+        BeginShaderMode(g_fog_shader);
+    }
+
     draw_map(g->map);
     draw_entities(g, me ? g->local_player_slot : -1);
-    /* Draw first-person 3D viewmodel last so it overlays world geometry */
+
+    if (g_fog_ready) EndShaderMode();
+
+    /* Viewmodel rendered outside fog — it's at arm's length */
     g_drew_3d_viewmodel = draw_viewmodel_3d(g, me, cam);
     EndMode3D();
 }

@@ -202,7 +202,41 @@ static void cmd_loglevel(Game* g, int argc, char** argv) {
 static void cmd_screenshot(Game* g, int argc, char** argv) {
     (void)g; (void)argc; (void)argv;
     log_screenshot_request("manual");
-    con_printf("screenshot queued → logs/");
+    con_printf("screenshot queued -> logs/");
+}
+
+static void cmd_autoscreenshot(Game* g, int argc, char** argv) {
+    (void)g;
+    if (argc < 2) {
+        con_printf("autoscreenshot %s", log_get_auto_screenshot() ? "on" : "off");
+        return;
+    }
+    if (strcmp(argv[1], "on") == 0) {
+        log_set_auto_screenshot(true);
+        con_printf("autoscreenshot on — events will save to logs/");
+    } else if (strcmp(argv[1], "off") == 0) {
+        log_set_auto_screenshot(false);
+        con_printf("autoscreenshot off");
+    } else {
+        con_printf("usage: autoscreenshot <on|off>");
+    }
+}
+
+static void cmd_log(Game* g, int argc, char** argv) {
+    (void)g;
+    if (argc < 2) {
+        con_printf("usage: log <on|off>");
+        return;
+    }
+    if (strcmp(argv[1], "on") == 0) {
+        log_open_file("logs/oas.log");
+        con_printf("file logging on -> logs/oas.log");
+    } else if (strcmp(argv[1], "off") == 0) {
+        log_close_file();
+        con_printf("file logging off");
+    } else {
+        con_printf("usage: log <on|off>");
+    }
 }
 
 static void cmd_script(Game* g, int argc, char** argv) {
@@ -285,8 +319,10 @@ static const ConCmd g_cmds[] = {
     { "kill",       cmd_kill,       "suicide" },
     { "dump",       cmd_dump,       "dump entity list to log" },
     { "clear",      cmd_clear,      "clear console history" },
-    { "loglevel",   cmd_loglevel,   "change log verbosity" },
-    { "screenshot",   cmd_screenshot,   "save framebuffer to PNG" },
+    { "loglevel",       cmd_loglevel,       "loglevel <file|stderr> <level>" },
+    { "log",            cmd_log,            "log <on|off> — file logging" },
+    { "screenshot",     cmd_screenshot,     "save framebuffer to logs/" },
+    { "autoscreenshot", cmd_autoscreenshot, "autoscreenshot <on|off>" },
     { "record",       cmd_record,       "record <path>" },
     { "stop_record",  cmd_stop_record,  "stop recording" },
     { "play",         cmd_play,         "play <path>" },
